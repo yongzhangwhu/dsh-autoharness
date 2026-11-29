@@ -94,6 +94,7 @@ DSH 停止时还停在 `planning` / `executing` 的 run，会在下次启动时�
 | `GET` | `/autoharness/api/state` | 最新一条 run 的完整状态；`?run=<runId>` 取指定 run |
 | `GET` | `/autoharness/api/v1/runs` | run 列表（`runId`、`task`、`type`、`status`、`phase`、`createdAt`、`updatedAt`、`current`、`planCount`、`stepCount`） |
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` 删除一条 run |
+| `POST` | `/autoharness/api/start` | `{ "task", "type", "acceptance" }` 把任务作为用户消息注入当前会话，由 agent 自己调用工具；返回 `{ submitted: true }`（没有活跃 agent 时 409） |
 
 ## 工作方式
 

@@ -96,6 +96,7 @@ The panel is just a client of these routes; they are stable enough to build your
 | `GET` | `/autoharness/api/state` | Full state of the newest run; `?run=<runId>` for a specific run |
 | `GET` | `/autoharness/api/v1/runs` | Run list (`runId`, `task`, `type`, `status`, `phase`, `createdAt`, `updatedAt`, `current`, `planCount`, `stepCount`) |
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` — delete a run |
+| `POST` | `/autoharness/api/start` | `{ "task", "type", "acceptance" }` — inject the task as a user message so the current session agent calls the tool itself; returns `{ submitted: true }` (409 without an active agent) |
 
 ## How it works
 
