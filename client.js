@@ -497,11 +497,7 @@ window.__ModuleLoader__.load({
       var span = fmtSpan(run.createdAt, run.updatedAt);
       var cur = typeof opts.stage === "number" ? opts.stage : autoDetailStage(run);
 
-      var head = h("div", { className: "h", style: { paddingBottom: 12, borderBottom: "1px solid var(--border)" } },
-        h("span", { className: "title" }, Icon(), "任务详情"),
-        h("span", { style: { display: "flex", alignItems: "center", gap: 6 } },
-          live ? h("span", { className: "mono faint", style: { fontSize: 12 } }, "自动刷新") : null,
-          h("button", { className: "btn g", style: { padding: "3px 9px", fontSize: 12 }, onClick: onBack }, "← 任务列表")));
+      var head = opts.head; // 和「新建任务」共用同一个 AutoHarness 头部
 
       var stageBar = StageBar(cur, opts.setStage);
 
@@ -855,6 +851,7 @@ window.__ModuleLoader__.load({
           return renderRunDetail(real, {
             cls: cls,
             pad: pad,
+            head: head,
             onBack: backToRuns,
             onDelete: function () { deleteRun(real.runId); },
             sel: sel,
@@ -931,7 +928,7 @@ window.__ModuleLoader__.load({
 
       if (stage === 0) {
         return h("div", { className: cls, style: pad },
-          head, StageBar(0),
+          head, StageBar(stage, setStage),
           h("div", { className: "card" },
             h("div", { className: "label" }, "用一句话描述你想要什么"),
             h("textarea", { className: "textarea", rows: 4, value: need, onChange: function (e) { setNeed(e.target.value); } }),
@@ -955,7 +952,7 @@ window.__ModuleLoader__.load({
 
       if (stage === 1) {
         return h("div", { className: cls, style: pad },
-          head, StageBar(1),
+          head, StageBar(stage, setStage),
           h("div", { style: { marginTop: 10 } },
             h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(0); } }, "← 改需求")),
           h("div", { className: "card accent" },
@@ -972,7 +969,7 @@ window.__ModuleLoader__.load({
       if (stage === 2) {
         if (real && ((real.phases && real.phases.length) || (real.plan && real.plan.length))) {
           return h("div", { className: cls, style: pad },
-            head, StageBar(2),
+            head, StageBar(stage, setStage),
             h("div", { style: { marginTop: 10 } },
               h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
             h("div", { className: "mono faint", style: { marginTop: 10, fontSize: 12 } }, "提交后会按这次需求重新拆解；下面是最近一次运行的计划结构，先看个样子："),
@@ -992,7 +989,7 @@ window.__ModuleLoader__.load({
             h("span", { className: "k" }, "策略"), h("span", { className: "mono" }, STRATEGY[sel] || "—"),
             h("span", { className: "k" }, "验收"), h("span", null, detail.accept))) : null;
         return h("div", { className: cls, style: pad },
-          head, StageBar(2),
+          head, StageBar(stage, setStage),
           h("div", { style: { marginTop: 10 } },
             h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
           graph, detailCard,
@@ -1070,7 +1067,7 @@ window.__ModuleLoader__.load({
         });
 
         return h("div", { className: cls, style: pad },
-          head, StageBar(3),
+          head, StageBar(stage, setStage),
           h("div", { style: { marginTop: 10 } },
             h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(2); } }, "← 计划")),
           realCard, active, progressChart, queueCard, agents,
@@ -1092,7 +1089,7 @@ window.__ModuleLoader__.load({
         var realDone = (real.steps || []).filter(function (s) { return s.status === "done"; }).length;
         var realFail = (real.steps || []).filter(function (s) { return s.status === "fail"; }).length;
         return h("div", { className: cls, style: pad },
-          head, StageBar(4),
+          head, StageBar(stage, setStage),
           h("div", { className: "card", style: { borderColor: real.status === "done" ? "var(--ok)" : "var(--warn)" } },
             h("div", { className: "h" },
               h("span", { className: "pill " + (real.status === "done" ? "p-ok" : "p-fail") }, (real.status === "done" ? "✓ 已完成" : "⚠ 部分完成")),
@@ -1119,7 +1116,7 @@ window.__ModuleLoader__.load({
       }
 
       return h("div", { className: cls, style: pad },
-        head, StageBar(4),
+        head, StageBar(stage, setStage),
         h("div", { className: "card", style: { borderColor: "var(--ok)" } },
           h("div", { className: "h" },
             h("span", { className: "pill p-ok" }, h("span", { className: "dot", style: { background: "var(--ok)" } }), "✓ 已完成"),

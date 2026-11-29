@@ -374,7 +374,7 @@ async function main() {
   }
 
   // 4) 回到任务列表，点进行中任务
-  let back = buttonByText("← 任务列表") || buttonByText("← 返回") || buttonByText("← 任务");
+  let back = buttonByText("← 任务列表") || buttonByText("← 返回") || buttonByText("← 任务") || buttonByText("任务");
   if (back) { back.props.onClick(); await settle(); }
   else {
     const tasks = buttonByText("任务");
@@ -395,7 +395,7 @@ async function main() {
   }
 
   // 5) 返回列表落点正确，且失败任务能看错误信息
-  let back2 = buttonByText("← 任务列表");
+  let back2 = buttonByText("任务") || buttonByText("← 任务列表");
   check("详情页有返回任务列表的入口", !!back2);
   if (back2) {
     back2.props.onClick();
@@ -428,7 +428,7 @@ async function realDataMain() {
 
   let okCount = 0;
   for (const r of RUNS) {
-    const backBtn = buttonByText("← 任务列表");
+    const backBtn = buttonByText("任务") || buttonByText("← 任务列表");
     if (backBtn) { backBtn.props.onClick(); await settle(); }
     else {
       const t = buttonByText("任务");
@@ -439,7 +439,7 @@ async function realDataMain() {
     card.props.onClick();
     await settle();
     const t = textOf(tree);
-    const isDetail = t.indexOf("任务详情") >= 0;
+    const isDetail = t.indexOf("计划与进度") >= 0 || t.indexOf("交付结果") >= 0 || t.indexOf("执行轨迹") >= 0;
     const showsTask = r.task ? t.indexOf(r.task.slice(0, 24)) >= 0 : true;
     const notStuck = t.indexOf("正在读取任务信息") < 0;
     const hasBody = t.indexOf("交付结果") >= 0 || t.indexOf("计划与进度") >= 0 || t.indexOf("执行轨迹") >= 0;
