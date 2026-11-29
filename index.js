@@ -304,6 +304,23 @@ export function apply(ctx) {
       agentState.live.delete(a.id);
       if (agentState.current === a) agentState.current = null;
     });
+    ctx.on("agent/status", function (payload) {
+      var a = payload && payload.agent;
+      if (a && payload.status === "running" && (topLevel(a) || !agentState.current)) agentState.current = a;
+    });
+  }
+  // 插件热重载时，会话 agent 已经存在，不会再有 agent/created：从注册表补种
+  try {
+    var agentRegistry = typeof ctx.get === "function" ? ctx.get("agents") : null;
+    if (agentRegistry && typeof agentRegistry.list === "function") {
+      agentRegistry.list().forEach(function (a) {
+        if (!a) return;
+        agentState.live.set(a.id, a);
+        if (topLevel(a) || !agentState.current) agentState.current = a;
+      });
+    }
+  } catch (e) {
+    /* 注册表不可用则退化为事件追踪 */
   }
 
   var webServer = ctx.get("webServer");
@@ -406,6 +423,7 @@ export function apply(ctx) {
               if (!agent || typeof agent.followup !== "function") {
                 return json(res, 409, { error: "没有活跃会话：请先在对话里发一条消息，再从面板提交" });
               }
+              if (d.dryRun) return json(res, 200, { ok: true, dryRun: true, agentId: agent.id, task: task });
               var lines = ["用 AutoHarness 跑这个任务：", task, ""];
               if (d.type) lines.push("类型：" + d.type);
               if (d.acceptance) lines.push("验收标准：", String(d.acceptance));
