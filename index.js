@@ -887,7 +887,7 @@ export function apply(ctx) {
         state.error = errText(e);
         state.stack = String((e && e.stack) || "").split("\n").slice(0, 8).join("\n");
         saveRuns();
-        return { runId: state.runId, error: state.error, stack: state.stack };
+        return { runId: state.runId, status: "error", error: state.error, stack: state.stack };
       }
     },
   });

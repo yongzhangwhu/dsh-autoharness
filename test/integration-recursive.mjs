@@ -85,7 +85,8 @@ const subagents = {
       plannerPrompts.push(text);
       const out = plannerScript.shift();
       if (out == null) throw new Error("unexpected planner call");
-      return { result: Promise.resolve({ output: out }) };
+      const value = typeof out === "function" ? out(text) : out;
+      return { result: Promise.resolve({ output: value }) };
     }
     if (role === "executor") {
       const id = leafIdOf(text);
@@ -360,6 +361,28 @@ function routeGet(routePath, url) {
   check("场景6: warnings 含 execution-budget", kinds.indexOf("execution-budget") >= 0, kinds.join(","));
   check("场景6: warnings 含 leaf-cap", kinds.indexOf("leaf-cap") >= 0, kinds.join(","));
   eq("场景6: 树根状态 partial", persisted.tree.status, "partial");
+}
+
+// ---------- 场景 7：规划中途失败 → split 已落盘（半棵树可见、planningComplete=false） ----------
+{
+  plannerScript = [
+    JSON.stringify({
+      leaf: false,
+      children: [{ title: "半棵树", goal: "半棵树目标", verify: "半棵树验收", leaf: false }],
+    }),
+    () => { throw new Error("planner boom"); },
+  ];
+  plannerPrompts = [];
+  execCalls = [];
+  verifyCalls = [];
+  reflectCalls = [];
+  verifierPass = () => true;
+  const r = await run({ task: "规划中断任务", type: "code" });
+  check("场景7: 规划失败时 run 为 error", r.status === "error" && /planner boom/.test(r.error), r.error || "");
+  const persisted = JSON.parse((await routeGet("/autoharness/api/state", "/autoharness/api/state?run=" + r.runId)).body);
+  eq("场景7: split 后的半棵树已落盘", persisted.tree && persisted.tree.children.length, 1);
+  eq("场景7: 半棵树子节点 id", persisted.tree.children[0].id, "P1");
+  eq("场景7: planningComplete 仍为 false", persisted.planningComplete, false);
 }
 
 fs.rmSync(tempHome, { recursive: true, force: true });
