@@ -355,7 +355,17 @@ async function main() {
     doneCard.props.onClick();
     await settle();
     let t = textOf(tree);
-    check("点已完成任务后能看到它的信息", t.indexOf("double(n)") >= 0 && t.indexOf("VERDICT: PASS") >= 0, t.slice(0, 200).replace(/\s+/g, " "));
+    check("点已完成任务后能看到它的信息", t.indexOf("double(n)") >= 0 && t.indexOf("交付结果") >= 0,
+      t.slice(0, 200).replace(/\s+/g, " "));
+    // 五步页可以切换：计划 → 流程图，执行 → 轨迹
+    const planTab = buttonByText("计划");
+    if (planTab) { planTab.props.onClick(); await settle(); }
+    t = textOf(tree);
+    check("已完成任务能切到计划流程图", t.indexOf("计划与进度") >= 0 && t.indexOf("P1-A1") >= 0, t.slice(0, 200).replace(/\s+/g, " "));
+    const execTab = buttonByText("执行");
+    if (execTab) { execTab.props.onClick(); await settle(); }
+    t = textOf(tree);
+    check("已完成任务能切到执行轨迹", t.indexOf("执行轨迹") >= 0 && t.indexOf("VERDICT: PASS") >= 0, t.slice(0, 200).replace(/\s+/g, " "));
     // 3b) 计时器轮询一次（模拟 2.5s 后的 /state 轮询）
     intervals.forEach((cb) => cb());
     await settle();
@@ -376,8 +386,8 @@ async function main() {
     liveCard.props.onClick();
     await settle();
     let t = textOf(tree);
-    check("点进行中任务后能看到它的信息", t.indexOf("产品设计 v2") >= 0 && t.indexOf("审计 v1 偏差") >= 0, t.slice(0, 200).replace(/\s+/g, " "));
-    check("进行中任务显示当前增量", t.indexOf("P1-A2") >= 0, t.slice(0, 300).replace(/\s+/g, " "));
+    check("点进行中任务后能看到它的信息", t.indexOf("产品设计 v2") >= 0 && t.indexOf("计划与进度") >= 0 && t.indexOf("执行轨迹") >= 0, t.slice(0, 200).replace(/\s+/g, " "));
+    check("进行中任务显示当前增量", t.indexOf("P1-A2") >= 0 && t.indexOf("补齐缺口") >= 0, t.slice(0, 300).replace(/\s+/g, " "));
     intervals.forEach((cb) => cb());
     await settle();
     t = textOf(tree);
@@ -432,7 +442,7 @@ async function realDataMain() {
     const isDetail = t.indexOf("任务详情") >= 0;
     const showsTask = r.task ? t.indexOf(r.task.slice(0, 24)) >= 0 : true;
     const notStuck = t.indexOf("正在读取任务信息") < 0;
-    const hasBody = t.indexOf("执行轨迹") >= 0;
+    const hasBody = t.indexOf("交付结果") >= 0 || t.indexOf("计划与进度") >= 0 || t.indexOf("执行轨迹") >= 0;
     const ok = isDetail && showsTask && notStuck && hasBody;
     if (ok) okCount++;
     check("点开 " + r.runId + "（" + r.status + "）能看到信息", ok,

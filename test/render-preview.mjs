@@ -226,8 +226,15 @@ if (view === "detail") {
   if (!card) throw new Error("列表里找不到这条 run 的卡片");
   card.props.onClick();
   await settle();
-  if (textOf(tree).indexOf(pick.runId) < 0) {
+  if (textOf(tree).indexOf(pick.task.slice(0, 40)) < 0) {
     throw new Error("点开后显示的不是 " + pick.runId + "：可能列表里有同前缀任务，卡片匹配错了");
+  }
+  // AH_STAGE=0..4 切到某一步（需求 / 优化 / 计划 / 执行 / 交付）
+  if (process.env.AH_STAGE !== undefined) {
+    const labels = ["需求", "优化", "计划", "执行", "交付"];
+    const label = labels[Number(process.env.AH_STAGE)] || labels[0];
+    const tab = findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).trim() === label)[0];
+    if (tab) { tab.props.onClick(); await settle(); }
   }
 }
 
@@ -239,10 +246,10 @@ const html = `<!doctype html>
 <style>
 html,body{margin:0;background:#0a0a12;}
 body{display:flex;justify-content:center;}
-.stage{width:420px;height:900px;overflow:auto;}
+.sheet{width:420px;height:900px;overflow:auto;}
 ${capturedCss}
 </style>
-<div class="stage">${body}</div>
+<div class="sheet">${body}</div>
 `;
 fs.writeFileSync(outPath, html, "utf8");
 console.log("written: " + outPath + "  (view=" + view + ", run=" + pick.runId + ", renders=" + renders + ", css=" + capturedCss.length + " chars)");

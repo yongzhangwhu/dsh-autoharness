@@ -50,6 +50,22 @@ window.__ModuleLoader__.load({
       ".ah .p-run { background:rgba(125,211,252,.12); border-color:rgba(125,211,252,.3); color:#7dd3fc; }",
       ".ah .p-warn { background:rgba(251,191,36,.12); border-color:rgba(251,191,36,.3); color:#fbbf24; }",
       ".ah .p-q { background:var(--secondary); color:var(--subtle-foreground); }",
+      ".ah .flow { display:flex; gap:12px; overflow-x:auto; padding:2px 2px 6px; }",
+      ".ah .fnode { position:relative; width:76px; height:50px; flex:none; border-radius:10px; border:1px solid var(--border); background:var(--secondary); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; cursor:pointer; transition:box-shadow .12s,border-color .12s,background .12s; }",
+      ".ah .fnode:hover { border-color:var(--border-strong); }",
+      ".ah .fnode.sel { box-shadow:0 0 0 2px var(--accent); }",
+      ".ah .fnode .fid { font-family:'JetBrains Mono',ui-monospace,Consolas,monospace; font-size:10.5px; font-weight:700; color:var(--foreground); }",
+      ".ah .fnode .fst { font-size:9.5px; color:var(--subtle-foreground); }",
+      ".ah .fnode + .fnode::before { content:''; position:absolute; left:-10px; top:50%; width:7px; height:1.5px; background:var(--border-strong); }",
+      ".ah .fnode + .fnode::after { content:''; position:absolute; left:-4px; top:50%; transform:translateY(-50%); border-left:5px solid var(--border-strong); border-top:3px solid transparent; border-bottom:3px solid transparent; }",
+      ".ah .fnode.done { background:rgba(52,211,153,.13); border-color:rgba(52,211,153,.45); }",
+      ".ah .fnode.done .fid { color:#34d399; }",
+      ".ah .fnode.fail { background:rgba(251,113,133,.12); border-color:rgba(251,113,133,.45); }",
+      ".ah .fnode.fail .fid { color:#fb7185; }",
+      ".ah .fnode.run { background:rgba(125,211,252,.12); border-color:rgba(125,211,252,.45); }",
+      ".ah .fnode.run .fid { color:#7dd3fc; }",
+      ".ah .fnode.part { background:rgba(251,191,36,.12); border-color:rgba(251,191,36,.45); }",
+      ".ah .fnode.part .fid { color:#fbbf24; }",
       ".ah .ok { color:var(--ok); } .ah .fail { color:var(--fail); } .ah .info { color:var(--info); } .ah .muted { color:var(--muted-foreground); } .ah .faint { color:var(--subtle-foreground); }",
       ".ah .dag { display:flex; flex-direction:column; }",
       ".ah .layer { display:flex; align-items:center; gap:10px; }",
@@ -83,6 +99,10 @@ window.__ModuleLoader__.load({
       ".ah.ah-light .p-fail { background:rgba(220,38,38,.1); border-color:rgba(220,38,38,.3); color:#dc2626; }",
       ".ah.ah-light .p-run { background:rgba(8,145,178,.1); border-color:rgba(8,145,178,.3); color:#0891b2; }",
       ".ah.ah-light .p-warn { background:rgba(217,119,6,.1); border-color:rgba(217,119,6,.3); color:#b45309; }",
+      ".ah.ah-light .fnode.done .fid { color:#16a34a; }",
+      ".ah.ah-light .fnode.fail .fid { color:#dc2626; }",
+      ".ah.ah-light .fnode.run .fid { color:#0891b2; }",
+      ".ah.ah-light .fnode.part .fid { color:#b45309; }",
       ".ah.ah-light .p-q { background:var(--secondary); color:var(--subtle-foreground); }",
       ".ah.ah-light .ok { color:#16a34a; } .ah.ah-light .fail { color:#dc2626; } .ah.ah-light .info { color:#0891b2; }",
       ".ah.ah-light .a-exec { background:rgba(8,145,178,.08); border-color:rgba(8,145,178,.25); color:#0891b2; }",
@@ -187,10 +207,15 @@ window.__ModuleLoader__.load({
         h("path", { d: "M21 12a9 9 0 1 1-2.64-6.36" }), h("path", { d: "M21 3v6h-6" }));
     }
 
-    function StageBar(cur) {
+    function StageBar(cur, onPick) {
       var labels = ["需求", "优化", "计划", "执行", "交付"];
       return h("div", { className: "stages" }, labels.map(function (lb, i) {
-        return h("div", { key: i, className: "stage" + (i === cur ? " on" : (i < cur ? " done" : "")) }, lb);
+        return h("div", {
+          key: i,
+          className: "stage" + (i === cur ? " on" : (i < cur ? " done" : "")),
+          style: onPick ? { cursor: "pointer" } : null,
+          onClick: onPick ? function () { onPick(i); } : undefined,
+        }, lb);
       }));
     }
 
@@ -372,10 +397,89 @@ window.__ModuleLoader__.load({
         }));
     }
 
-    // 单个 run 的详情：概览 / 统计 / 阶段与增量 / 计划 / 执行轨迹 / 错误。
-    // 已完成、进行中、失败都能看；进行中每 2.5 秒由外层轮询刷新。
+    // 真实 run 的计划流程图：阶段 → 增量，节点按状态着色，点节点看验收。
+    // 和「新建任务」向导里的计划图共用同一套视觉语言。
+    function renderRunFlow(run, stOf, sel, setSel, live) {
+      var phases = run.phases || [];
+      var plan = run.plan || [];
+      var groups = phases.length
+        ? phases.map(function (p) {
+            return {
+              id: p.id || "P",
+              title: p.title || p.goal || "",
+              status: p.status,
+              items: p.increments || [],
+              empty: "该阶段还没有拆出增量",
+            };
+          })
+        : [{ id: "计划", title: "全部增量", status: run.status, items: plan, empty: "还没有计划" }];
+
+      var flat = [];
+      groups.forEach(function (g) { g.items.forEach(function (x) { flat.push(x); }); });
+      var has = function (id) { return id && flat.some(function (x) { return x.id === id; }); };
+      var defaultFocus = live && has(run.current) ? run.current : (flat[0] ? flat[0].id : null);
+      var focusId = sel || defaultFocus;
+
+      var stLabel = function (st) {
+        return st === "done" ? "通过" : st === "fail" ? "失败" : st === "running" ? "运行中" : st === "partial" ? "部分" : "排队";
+      };
+      var stCls = function (st) {
+        return st === "done" ? "done" : st === "fail" ? "fail" : st === "running" ? "run" : st === "partial" ? "part" : "pending";
+      };
+
+      return h("div", { className: "card", style: { marginTop: 10 } },
+        h("div", { className: "h", style: { marginBottom: 8 } },
+          h("span", { className: "label", style: { margin: 0 } }, "计划与进度"),
+          h("span", { className: "mono faint" }, "点节点看验收")),
+        groups.map(function (g, gi) {
+          var focusItem = null;
+          g.items.forEach(function (x) { if (x.id === focusId) focusItem = x; });
+          return h("div", { key: g.id || gi, style: { marginTop: gi ? 10 : 0, paddingTop: gi ? 10 : 0, borderTop: gi ? "1px solid var(--line)" : "none" } },
+            h("div", { className: "h", style: { gap: 8, marginBottom: 8 } },
+              h("span", { className: "mono", style: { fontWeight: 700, flex: "none", fontSize: 12 } }, g.id),
+              h("span", { style: { flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, g.title),
+              runPill(g.status)),
+            g.items.length
+              ? h("div", { className: "flow" }, g.items.map(function (x) {
+                  var st = stOf(x);
+                  return h("div", {
+                    key: x.id,
+                    className: "fnode " + stCls(st) + (x.id === focusId ? " sel" : ""),
+                    title: x.goal || "",
+                    onClick: function () { setSel(sel === x.id ? null : x.id); },
+                  },
+                    h("span", { className: "fid" }, x.id),
+                    h("span", { className: "fst" }, stLabel(st)));
+                }))
+              : h("div", { className: "mono faint", style: { fontSize: 12 } }, g.empty),
+            focusItem
+              ? h("div", { style: { marginTop: 8, padding: "8px 10px", background: "var(--secondary)", borderRadius: 8 } },
+                  h("div", { style: { fontSize: 12, lineHeight: 1.6, wordBreak: "break-word" } }, focusItem.goal || ""),
+                  h("div", { className: "mono faint", style: { marginTop: 4, fontSize: 11.5, wordBreak: "break-word" } }, "验收：" + (focusItem.verify || "—")))
+              : null);
+        }));
+    }
+
+    // 单个 run 的详情：和「新建任务」同一套五步（需求 / 优化 / 计划 / 执行 / 交付），真实数据驱动。
+    function autoDetailStage(run) {
+      if (!run) return 0;
+      if (run.status === "planning") return 2;
+      if (run.status === "executing") return 3;
+      return 4;
+    }
+
+    var TYPE_HINT = {
+      code: "跑命令 / 测试，断言真实通过",
+      doc: "查结构、覆盖度和占位符",
+      research: "抽查来源是否真实存在",
+      data: "校验格式、字段、范围和缺失值",
+      design: "对照要求检查布局与可见性",
+      manual: "没有脚本，按最佳判断并标注不确定点",
+    };
+
     function renderRunDetail(run, opts) {
       var cls = opts.cls, pad = opts.pad, onBack = opts.onBack, onDelete = opts.onDelete;
+      var sel = opts.sel, setSel = opts.setSel;
       var steps = run.steps || [];
       var phases = run.phases || [];
       var plan = run.plan || [];
@@ -400,6 +504,7 @@ window.__ModuleLoader__.load({
       var failSteps = steps.filter(function (s) { return s.status === "fail"; }).length;
       var live = run.status === "planning" || run.status === "executing";
       var span = fmtSpan(run.createdAt, run.updatedAt);
+      var cur = typeof opts.stage === "number" ? opts.stage : autoDetailStage(run);
 
       var head = h("div", { className: "h", style: { paddingBottom: 12, borderBottom: "1px solid var(--border)" } },
         h("span", { className: "title" }, Icon(), "任务详情"),
@@ -407,22 +512,19 @@ window.__ModuleLoader__.load({
           live ? h("span", { className: "mono faint", style: { fontSize: 12 } }, "自动刷新") : null,
           h("button", { className: "btn g", style: { padding: "3px 9px", fontSize: 12 }, onClick: onBack }, "← 任务列表")));
 
-      var overview = h("div", { className: "card accent", style: { marginTop: 12 } },
-        h("div", { style: { display: "flex", alignItems: "flex-start", gap: 10 } },
-          h("span", { style: { flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 700, lineHeight: 1.55, wordBreak: "break-word" } }, run.task || "(无任务描述)"),
-          h("span", { style: { flex: "none" } }, runPill(run.status))),
-        h("div", { className: "mono faint", style: { marginTop: 10, fontSize: 12 } },
-          (run.type || "code") + " · " + run.runId),
-        h("div", { className: "mono faint", style: { marginTop: 4, fontSize: 12 } },
-          "创建 " + fmtTime(run.createdAt) + (live ? "" : span ? " · 耗时 " + span : "")),
-        live && run.current
-          ? h("div", { className: "mono info", style: { marginTop: 8, fontSize: 12 } }, "当前增量 · " + run.current)
-          : null,
-        run.acceptance
-          ? h("div", { style: { marginTop: 12 } },
-              h("div", { className: "label", style: { marginBottom: 4 } }, "验收标准"),
-              h("div", { className: "mono muted", style: { whiteSpace: "pre-wrap", fontSize: 12 } }, run.acceptance))
-          : null);
+      var stageBar = StageBar(cur, opts.setStage);
+
+      // 每一步都保留任务上下文（标题 + 状态）
+      var taskStrip = h("div", { style: { marginTop: 10, display: "flex", alignItems: "flex-start", gap: 8 } },
+        h("span", { style: { flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 600, lineHeight: 1.6, wordBreak: "break-word", maxHeight: 42, overflow: "hidden" } }, run.task || "(无任务描述)"),
+        h("span", { style: { flex: "none" } }, runPill(run.status)));
+
+      var meta = h("div", { className: "mono faint", style: { marginTop: 10, fontSize: 12 } },
+        (run.type || "code") + " · " + run.runId + " · 创建 " + fmtTime(run.createdAt) + (live ? "" : span ? " · 耗时 " + span : ""));
+
+      var currentLine = live && run.current
+        ? h("div", { className: "mono info", style: { marginTop: 8, fontSize: 12 } }, "当前增量 · " + run.current)
+        : null;
 
       var statCard = function (value, label, color) {
         return h("div", { className: "card", style: { marginTop: 0, flex: 1, padding: 12, textAlign: "center" } },
@@ -434,56 +536,7 @@ window.__ModuleLoader__.load({
         statCard(doneSteps, "步完成", "var(--ok)"),
         statCard(failSteps, "步失败", failSteps ? "var(--fail)" : "var(--muted-foreground)"));
 
-      // 阶段与增量（新格式：phases）
-      var phaseCards = phases.length
-        ? phases.map(function (p, pi) {
-            // 阶段 goal 常和增量 goal 重复（真实数据里两者是同一段长文本），只在不同的时候显示
-            var incGoals = (p.increments || []).map(function (x) { return x.goal; });
-            var showGoal = !!p.goal && p.goal !== p.title && incGoals.indexOf(p.goal) < 0;
-            return h("div", { key: p.id || pi, className: "card", style: { marginTop: 10 } },
-              h("div", { className: "h", style: { marginBottom: 6, gap: 8 } },
-                h("span", { className: "mono", style: { fontWeight: 700, flex: "none" } }, p.id || "P" + (pi + 1)),
-                h("span", { style: { flex: 1, minWidth: 0, fontWeight: 600, fontSize: 12.5, wordBreak: "break-word" } }, p.title || p.goal || ""),
-                runPill(p.status)),
-              showGoal
-                ? h("div", { className: "muted", style: { fontSize: 12, marginBottom: 6 } }, p.goal)
-                : null,
-              (p.increments || []).map(function (x) {
-                var st = stOf(x);
-                var col = st === "done" ? "var(--ok)" : st === "fail" ? "var(--fail)" : st === "running" ? "var(--info)" : "var(--faint)";
-                return h("div", { key: x.id, style: { padding: "7px 0", borderTop: "1px solid var(--line)" } },
-                  h("div", { style: { display: "flex", alignItems: "flex-start", gap: 8 } },
-                    h("span", { className: "dot", style: { background: col, flex: "none", marginTop: 6 } }),
-                    h("span", { className: "mono", style: { fontWeight: 700, flex: "none", minWidth: 44 } }, x.id),
-                    h("span", { style: { flex: 1, minWidth: 0, fontSize: 12.5, wordBreak: "break-word" } }, x.goal),
-                    statusPill(st)),
-                  h("div", { className: "mono faint", style: { marginTop: 3, paddingLeft: 14, fontSize: 11.5 } }, "验收：" + (x.verify || "—")));
-              }),
-              !(p.increments || []).length
-                ? h("div", { className: "mono faint", style: { fontSize: 12 } }, "该阶段还没有拆出增量")
-                : null,
-              p.verify ? h("div", { className: "mono faint", style: { marginTop: 8, fontSize: 11.5 } }, "阶段验收：" + p.verify) : null);
-          })
-        : null;
-
-      // 计划（老格式：plan）
-      var planCard = !phases.length && plan.length
-        ? h("div", { className: "card", style: { marginTop: 10 } },
-            h("div", { className: "h", style: { marginBottom: 6 } },
-              h("span", { className: "label", style: { margin: 0 } }, "计划 · " + plan.length + " 个增量"),
-              h("span", { className: "mono faint" }, "后端 plan")),
-            plan.map(function (p, i) {
-              var st = stOf(p);
-              var col = st === "done" ? "var(--ok)" : st === "fail" ? "var(--fail)" : st === "running" ? "var(--info)" : "var(--faint)";
-              return h("div", { key: p.id || i, style: { padding: "8px 0", borderTop: i ? "1px solid var(--line)" : "none" } },
-                h("div", { style: { display: "flex", alignItems: "flex-start", gap: 8 } },
-                  h("span", { className: "dot", style: { background: col, flex: "none", marginTop: 6 } }),
-                  h("span", { className: "mono", style: { fontWeight: 700, flex: "none", minWidth: 44 } }, p.id || "I" + (i + 1)),
-                  h("span", { style: { flex: 1, minWidth: 0, fontSize: 12.5, wordBreak: "break-word" } }, p.goal),
-                  statusPill(st)),
-                h("div", { className: "mono faint", style: { marginTop: 3, paddingLeft: 14, fontSize: 11.5 } }, "验收：" + (p.verify || "—")));
-            }))
-        : null;
+      var flowCard = renderRunFlow(run, stOf, sel, setSel, live);
 
       var stepsCard = h("div", { className: "card", style: { marginTop: 10 } },
         h("div", { className: "h", style: { marginBottom: 6 } },
@@ -512,19 +565,80 @@ window.__ModuleLoader__.load({
         ? h("div", { className: "card muted", style: { marginTop: 10, fontSize: 12 } }, "这条任务还没有执行记录。")
         : null;
 
-      return h("div", { className: cls, style: pad },
-        head,
-        overview,
-        stats,
+      // ① 需求
+      var demand = h("div", null,
+        h("div", { className: "card accent", style: { marginTop: 12 } },
+          meta,
+          currentLine,
+          h("div", { style: { marginTop: 12 } },
+            h("div", { className: "label", style: { marginBottom: 4 } }, "验收标准"),
+            h("div", { className: "mono muted", style: { whiteSpace: "pre-wrap", fontSize: 12 } }, run.acceptance || "未指定（由 planner 按需求推断）"))));
+
+      // ② 优化：真实 run 没有单独的优化调用，展示平台整理后的执行契约
+      var kvRow = function (label, node) {
+        return h("div", { style: { marginTop: 10 } },
+          h("div", { className: "label", style: { marginBottom: 4 } }, label),
+          node);
+      };
+      var optimize = h("div", null,
+        h("div", { className: "card", style: { marginTop: 12 } },
+          h("div", { className: "label", style: { marginBottom: 2 } }, "平台理解后的执行契约"),
+          kvRow("任务类型", h("div", { className: "mono", style: { fontSize: 12 } }, (run.type || "code") + " · " + (TYPE_HINT[run.type] || ""))),
+          kvRow("验收标准", h("div", { className: "mono muted", style: { whiteSpace: "pre-wrap", fontSize: 12 } }, run.acceptance || "未指定")),
+          kvRow("执行链路", h("div", { className: "mono", style: { fontSize: 12 } }, "planner → executor → verifier → reflector")),
+          kvRow("预算", h("div", { className: "mono", style: { fontSize: 12 } }, "最多 90 次子代理调用 / 1 小时"))),
+        h("div", { className: "card muted", style: { marginTop: 10, fontSize: 12, lineHeight: 1.7 } },
+          "这一步对应新建任务里的「AI 优化需求」。真实 run 没有单独的优化调用：平台按任务类型把需求整理成验收契约，再交给 planner 拆解。"));
+
+      // ③ 计划
+      var planStep = h("div", null, flowCard, stats, tips);
+
+      // ④ 执行
+      var execStep = h("div", null, flowCard, stats, stepsCard);
+
+      // ⑤ 交付
+      var planReview = h("div", { className: "card", style: { marginTop: 10 } },
+        h("div", { className: "h", style: { marginBottom: 6 } },
+          h("span", { className: "label", style: { margin: 0 } }, "计划回顾"),
+          h("span", { className: "mono faint" }, totalIncs + " 个增量")),
+        counted.length
+          ? counted.map(function (x) {
+              var st = stOf(x);
+              return h("div", { key: x.id, style: { padding: "7px 0", borderTop: "1px solid var(--line)" } },
+                h("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
+                  h("span", { className: "mono", style: { fontWeight: 700, flex: "none", minWidth: 44 } }, x.id),
+                  h("span", { style: { flex: 1, minWidth: 0, fontSize: 12.5, wordBreak: "break-word" } }, x.goal || ""),
+                  statusPill(st)));
+            })
+          : h("div", { className: "mono faint", style: { fontSize: 12 } }, "还没有计划"));
+
+      var deliverColor = run.status === "done" ? "var(--ok)"
+        : run.status === "partial" || live ? "var(--warn)"
+        : "var(--fail)";
+
+      var deliver = h("div", null,
+        h("div", { className: "card", style: { marginTop: 12, borderColor: deliverColor } },
+          h("div", { className: "h", style: { marginBottom: 8 } },
+            h("span", { className: "label", style: { margin: 0 } }, "交付结果"),
+            runPill(run.status)),
+          h("div", { className: "mono", style: { fontSize: 12, lineHeight: 1.8 } },
+            "增量 " + doneIncs + "/" + totalIncs + " 通过 · " + doneSteps + " 步完成 · " + failSteps + " 步失败"),
+          h("div", { className: "mono faint", style: { fontSize: 12, marginTop: 4 } },
+            live ? "创建 " + fmtTime(run.createdAt) + " · 更新 " + fmtTime(run.updatedAt)
+                 : "创建 " + fmtTime(run.createdAt) + (span ? " · 耗时 " + span : ""))),
         errorCard,
-        phases.length ? h("div", { className: "sec" }, "阶段与增量") : null,
-        phaseCards,
-        planCard,
-        tips,
-        stepsCard,
+        planReview,
         onDelete
           ? h("button", { className: "btn g", style: { width: "100%", marginTop: 14, color: "var(--fail)" }, onClick: onDelete }, "删除这个任务")
           : null);
+
+      var body = cur === 0 ? demand : cur === 1 ? optimize : cur === 2 ? planStep : cur === 3 ? execStep : deliver;
+
+      return h("div", { className: cls, style: pad },
+        head,
+        stageBar,
+        taskStrip,
+        body);
     }
 
     function Panel() {
@@ -554,6 +668,8 @@ window.__ModuleLoader__.load({
       var showRun = showRunState[0], setShowRun = showRunState[1];
       var selRunState = React.useState(null);
       var selRunId = selRunState[0], setSelRunId = selRunState[1];
+      var detailStageState = React.useState(null);
+      var detailStage = detailStageState[0], setDetailStage = detailStageState[1];
       var selRef = React.useRef(null);
 
       React.useEffect(function () {
@@ -601,6 +717,7 @@ window.__ModuleLoader__.load({
       function selectRun(runId) {
         selRef.current = runId;
         setSelRunId(runId);
+        setDetailStage(null);
         setShowRun(true);
         setShowRuns(false);
         setShowHome(false);
@@ -623,6 +740,7 @@ window.__ModuleLoader__.load({
       function backToRuns() {
         selRef.current = null;
         setSelRunId(null);
+        setDetailStage(null);
         setShowRun(false);
         setShowRuns(true);
         setShowHome(false);
@@ -748,6 +866,10 @@ window.__ModuleLoader__.load({
             pad: pad,
             onBack: backToRuns,
             onDelete: function () { deleteRun(real.runId); },
+            sel: sel,
+            setSel: setSel,
+            stage: detailStage,
+            setStage: setDetailStage,
           });
         }
         return h("div", { className: cls, style: pad },
