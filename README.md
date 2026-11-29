@@ -1,5 +1,8 @@
 # dsh-autoharness
 
+[![ci](https://github.com/yongzhangwhu/dsh-autoharness/actions/workflows/ci.yml/badge.svg)](https://github.com/yongzhangwhu/dsh-autoharness/actions/workflows/ci.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 > Autonomous, verifiable task execution for [DeepSeek Harness](https://github.com/deepseek-ai) — plan → execute → verify → reflect, inside one tool call.
 
 [简体中文](README.zh-CN.md) · [Design notes](docs/DESIGN.md) · [Architecture](docs/ARCHITECTURE.md)

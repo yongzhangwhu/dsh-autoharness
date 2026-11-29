@@ -1,5 +1,8 @@
 # dsh-autoharness
 
+[![ci](https://github.com/yongzhangwhu/dsh-autoharness/actions/workflows/ci.yml/badge.svg)](https://github.com/yongzhangwhu/dsh-autoharness/actions/workflows/ci.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 > DeepSeek Harness 的自主迭代任务引擎：规划 → 执行 → 验证 → 反思，一次工具调用跑完整个闭环。
 
 [English](README.md) · [设计说明](docs/DESIGN.md) · [架构](docs/ARCHITECTURE.md)
