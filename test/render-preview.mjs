@@ -169,9 +169,8 @@ function attrName(k) {
   if (k === "className") return "class";
   if (k === "htmlFor") return "for";
   if (k === "viewBox") return "viewBox";
-  if (/^(textAnchor|strokeWidth|strokeLinecap|strokeLinejoin|markerEnd|refX|refY|markerWidth|markerHeight)$/i.test(k)) {
-    return k.replace(/([A-Z])/g, "-$1").toLowerCase();
-  }
+  // React 的 SVG 驼峰属性（fontSize / fontWeight / fillOpacity…）在 HTML 里要写成 kebab
+  if (/[A-Z]/.test(k)) return k.replace(/([A-Z])/g, "-$1").toLowerCase();
   return k;
 }
 function ser(node) {
@@ -244,6 +243,13 @@ if (view === "detail") {
   if (textOf(tree).indexOf(pick.task.slice(0, 40)) < 0) {
     throw new Error("点开后显示的不是 " + pick.runId + "：可能列表里有同前缀任务，卡片匹配错了");
   }
+  // AH_STAGE=0..4 切到某一步（需求 / 优化 / 计划 / 执行 / 交付）
+  if (process.env.AH_STAGE !== undefined) {
+    const labels = ["需求", "优化", "计划", "执行", "交付"];
+    const label = labels[Number(process.env.AH_STAGE)] || labels[0];
+    const tab = findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).trim() === label)[0];
+    if (tab) { tab.props.onClick(); await settle(); }
+  }
   // AH_MAP=1 展开思维导图；AH_MAPSIZE=mini|compact|full 选大小
   if (process.env.AH_MAP === "1") {
     const mapBtn = findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).trim() === "展开导图")[0];
@@ -253,13 +259,6 @@ if (view === "detail") {
       const sizeBtn = findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).trim() === sizeLabel)[0];
       if (sizeBtn) { sizeBtn.props.onClick(); await settle(); }
     }
-  }
-  // AH_STAGE=0..4 切到某一步（需求 / 优化 / 计划 / 执行 / 交付）
-  if (process.env.AH_STAGE !== undefined) {
-    const labels = ["需求", "优化", "计划", "执行", "交付"];
-    const label = labels[Number(process.env.AH_STAGE)] || labels[0];
-    const tab = findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).trim() === label)[0];
-    if (tab) { tab.props.onClick(); await settle(); }
   }
 }
 

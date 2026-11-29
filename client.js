@@ -411,7 +411,7 @@ window.__ModuleLoader__.load({
         else if (g.status && g.status !== "pending") st = g.status;
         return { done: done, st: st };
       };
-      // 每个增量最近一步的提炼：agent + 关键内容（verifier 去 VERDICT 前缀）
+      // 每个增量最近一步的提炼：agent + 关键内容（verifier 只保留判定和一小段证据）
       var stepInfo = function (id) {
         var steps = run.steps || [];
         var hit = null;
@@ -420,9 +420,15 @@ window.__ModuleLoader__.load({
           if (s && s.label && String(s.label).indexOf(id) >= 0) { hit = s; break; }
         }
         if (!hit) return "";
-        var d = String(hit.detail || "").replace(/VERDICT\s*[:：]\s*/i, "").replace(/\s+/g, " ").trim();
-        var tag = hit.agent === "executor" ? "执行" : hit.agent === "verifier" ? "验证" : hit.agent === "reflector" ? "修复" : hit.agent === "planner" ? "拆解" : "";
-        return (tag ? tag + " · " : "") + (d.length > 16 ? d.slice(0, 15) + "…" : d);
+        var d = String(hit.detail || "").replace(/\s+/g, " ").trim();
+        if (hit.agent === "verifier") {
+          var m = /VERDICT\s*[:：]\s*(PASS|FAIL)/i.exec(d);
+          var rest = m ? d.slice(d.indexOf(m[0]) + m[0].length).replace(/^[\s—\-:：]+/, "").trim() : d;
+          return "验证 " + (m ? m[1].toUpperCase() : "") + (rest ? " · " + (rest.length > 9 ? rest.slice(0, 8) + "…" : rest) : "");
+        }
+        var tag = hit.agent === "executor" ? "执行" : hit.agent === "reflector" ? "修复" : hit.agent === "planner" ? "拆解" : "";
+        if (!d) return tag;
+        return tag ? tag + " · " + (d.length > 11 ? d.slice(0, 10) + "…" : d) : d;
       };
 
       var flat = [];
@@ -443,7 +449,7 @@ window.__ModuleLoader__.load({
 
       // 展开后的完整导图
       var W = 356, PAD = 8;
-      var RW = 74, RH = 38, PW = 96, PH = 38, IW = 132, IH = showGoal ? 48 : 34;
+      var RW = 74, RH = 38, PW = 96, PH = 38, IW = 132, IH = showGoal ? 50 : 36;
       var GX = 18, GY = 8, IS = 4;
       var x0 = PAD, x1 = x0 + RW + GX, x2 = x1 + PW + GX;
 
@@ -512,8 +518,8 @@ window.__ModuleLoader__.load({
               h("circle", { cx: x2 + 9, cy: iy + 12, r: 2.5, fill: c2 }),
               h("text", { x: x2 + 16, y: iy + 12, fill: "var(--foreground)", fontSize: 8.5, fontWeight: 700, fontFamily: "JetBrains Mono, ui-monospace, Consolas, monospace" }, x.id),
               h("text", { x: x2 + IW - 6, y: iy + 12, textAnchor: "end", fill: "var(--subtle-foreground)", fontSize: 8 }, label(st2)),
-              showGoal ? h("text", { x: x2 + 16, y: iy + 26, fill: "var(--muted-foreground)", fontSize: 7.6 }, cut(x.goal, 13)) : null,
-              h("text", { x: x2 + 16, y: showGoal ? iy + 40 : iy + 26, fill: "var(--subtle-foreground)", fontSize: 7.6 }, cut(infoLine, 14)));
+              showGoal ? h("text", { x: x2 + 16, y: iy + 26, fill: "var(--muted-foreground)", fontSize: 8 }, cut(x.goal, 12)) : null,
+              h("text", { x: x2 + 16, y: showGoal ? iy + 40 : iy + 26, fill: "var(--subtle-foreground)", fontSize: 8 }, cut(infoLine, 13)));
           });
         }
       });
@@ -528,7 +534,7 @@ window.__ModuleLoader__.load({
           h("span", { className: "label", style: { margin: 0 } }, "思维导图"),
           h("button", { type: "button", className: "btn g", style: { padding: "2px 8px", fontSize: 11 }, onClick: function () { setOpen(!open); } }, open ? "收起导图" : "展开导图")),
         strip,
-        open ? h("div", { style: { marginTop: 8 } }, h("svg", { viewBox: "0 0 " + W + " " + H, style: { width: (zoom * 100) + "%", height: "auto", display: "block", overflow: "visible" } }, edges, nodes)) : null,
+        open ? h("div", { style: { marginTop: 8, maxHeight: 300, overflow: "auto" } }, h("svg", { viewBox: "0 0 " + W + " " + H, style: { width: (zoom * 100) + "%", height: "auto", display: "block" } }, edges, nodes)) : null,
         open ? h("div", { style: { marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--line)", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" } },
           h("span", { className: "mono faint", style: { fontSize: 11 } }, "大小"),
           sizeBtns,
