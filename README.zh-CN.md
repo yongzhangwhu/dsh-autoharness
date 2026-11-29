@@ -107,6 +107,10 @@ DSH 停止时还停在 `planning` / `executing` 的 run，会在下次启动时�
 
 ## 工作方式
 
+![AutoHarness 工作方式](docs/workflow-poster.png)
+
+*四个小角色共用同一个可验证循环：planner 挑一个增量，executor 实现，独立的 verifier 跑检查，没通过的交给 reflector 诊断后再重做。每通过一步就垒进项目，全部满足最初的验收标准才算完。*
+
 ```
 需求
   │

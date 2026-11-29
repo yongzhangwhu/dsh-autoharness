@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AutoHarness 工作方式</title>
+<meta name="dsh-design" content="diagram 1600x1000">
+<style>
+  :root{
+    --ink:#211d16; --muted:#6d6659; --line:#e4dfd4;
+    --paper:#f6f5f1; --card:#ffffff;
+    --plum:#5b3fd6; --plum-t:#f0ecff;
+    --sky:#1a6cb8;  --sky-t:#e8f3ff;
+    --amber:#a35c00;--amber-t:#fff3e2;
+    --coral:#c0392b;--coral-t:#ffedea;
+    --mint:#157a52; --mint-t:#e6f7ef;
+    --gold:#8a6400; --gold-t:#fff8e2;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:#e7e5de}
+  body{min-height:100vh;display:grid;place-items:center}
+  .poster{
+    position:relative;width:1600px;height:900px;overflow:hidden;
+    background:var(--paper);color:var(--ink);
+    font-family:"Inter","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .poster::before{
+    content:"";position:absolute;inset:0;pointer-events:none;
+    background-image:radial-gradient(#d9d5c9 1px,transparent 1px);
+    background-size:26px 26px;opacity:.5;
+  }
+  .glow{
+    position:absolute;left:1010px;top:150px;width:620px;height:620px;border-radius:50%;
+    background:radial-gradient(closest-side,rgba(30,158,106,.12),rgba(30,158,106,0) 72%);
+    pointer-events:none;
+  }
+
+  /* ---------- wires ---------- */
+  .wires{position:absolute;inset:0;width:1600px;height:900px;overflow:visible}
+  .wires path{fill:none;stroke:#3a342a;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+  .wires path.dash{stroke-dasharray:7 7}
+  .wires path.coral{stroke:var(--coral)}
+
+  /* ---------- header ---------- */
+  .head{position:absolute;left:64px;top:58px;max-width:1120px}
+  .eyebrow{display:flex;align-items:center;gap:9px;font-size:12px;font-weight:700;letter-spacing:.16em;color:var(--muted);text-transform:uppercase}
+  .eyebrow i{width:8px;height:8px;border-radius:50%;background:var(--mint);box-shadow:0 0 0 4px rgba(30,158,106,.14)}
+  h1{margin:16px 0 10px;font-size:50px;line-height:1.06;font-weight:800;letter-spacing:-.028em}
+  h1 em{font-style:normal;color:var(--mint)}
+  .sub{margin:0;font-size:17px;line-height:1.6;color:var(--muted);max-width:720px}
+
+  /* ---------- step cards ---------- */
+  .step{
+    position:absolute;width:390px;height:156px;padding:22px 24px 20px 94px;
+    background:var(--card);border:1px solid var(--line);border-radius:20px;
+    box-shadow:0 10px 26px rgba(33,29,22,.06),0 1px 0 #fff inset;
+  }
+  .step .ic{
+    position:absolute;left:20px;top:24px;width:54px;height:54px;border-radius:15px;
+    display:grid;place-items:center;background:var(--tint);color:var(--accent);
+  }
+  .step .ic svg{width:26px;height:26px}
+  .kicker{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+  .step h2{margin:7px 0 7px;font-size:21px;line-height:1.2;font-weight:750;letter-spacing:-.012em}
+  .step p{margin:0;font-size:15px;line-height:1.6;color:var(--muted)}
+
+  .s1{left:64px;top:220px;--accent:var(--plum);--tint:var(--plum-t)}
+  .s2{left:494px;top:220px;--accent:var(--sky);--tint:var(--sky-t)}
+  .s3{left:494px;top:440px;--accent:var(--amber);--tint:var(--amber-t)}
+  .s4{left:64px;top:440px;--accent:var(--coral);--tint:var(--coral-t)}
+
+  /* ---------- project tower ---------- */
+  .tower-label{position:absolute;left:1080px;top:236px;font-size:12px;font-weight:700;letter-spacing:.12em;color:var(--mint);text-transform:uppercase}
+  .block{
+    position:absolute;left:1080px;width:440px;height:70px;display:flex;align-items:center;gap:14px;
+    padding:0 20px;border-radius:16px;border:1px solid #bfe3cd;
+    background:linear-gradient(180deg,#edfaf2,#dcf2e6);
+    box-shadow:0 8px 20px rgba(30,158,106,.10);
+  }
+  .block .ver{font-size:12px;font-weight:800;color:#fff;background:var(--mint);border-radius:999px;padding:6px 10px;letter-spacing:.04em}
+  .block .bt{font-size:17px;font-weight:700;color:#14503a}
+  .block .ok{margin-left:auto;color:var(--mint);display:flex}
+  .block .ok svg{width:22px;height:22px}
+  .b3{top:300px}
+  .b2{top:376px}
+  .b1{top:452px}
+
+  /* ---------- acceptance ---------- */
+  .accept{
+    position:absolute;left:1080px;top:570px;width:440px;height:156px;padding:22px 24px;
+    border-radius:20px;border:2px dashed #e7c46a;background:var(--gold-t);
+  }
+  .accept .kicker{color:var(--gold)}
+  .accept h2{margin:8px 0 6px;font-size:21px;font-weight:750}
+  .accept p{margin:0;font-size:15px;line-height:1.6;color:#7a6423}
+  .accept .result{display:inline-flex;align-items:center;gap:6px;margin-top:12px;font-size:12px;font-weight:700;color:var(--gold);background:#fff;border:1px solid #f0dca4;border-radius:999px;padding:6px 12px}
+
+  /* ---------- labels ---------- */
+  .tag{
+    position:absolute;font-size:12px;font-weight:650;color:#4a4235;background:var(--paper);
+    padding:2px 7px;border-radius:6px;white-space:nowrap;
+  }
+  .tag.coral{color:var(--coral)}
+  .tag.mint{color:var(--mint)}
+  .tag.loop{color:#7b6a52}
+
+  /* ---------- footer ---------- */
+  .foot{
+    position:absolute;left:64px;right:64px;top:762px;padding-top:18px;
+    border-top:1px dashed #d5d0c2;display:flex;align-items:center;justify-content:space-between;gap:24px;
+  }
+  .compare{
+    position:absolute;left:64px;top:636px;width:560px;display:flex;gap:12px;align-items:flex-start;
+    padding:18px 20px;border-radius:16px;background:#efece4;border:1px dashed #d6d0c2;
+  }
+  .compare .x{width:26px;height:26px;flex:none;border-radius:8px;background:#fff;border:1px solid #ddd6c6;display:grid;place-items:center;color:#9a9180}
+  .compare .x svg{width:14px;height:14px}
+  .compare p{margin:0;font-size:15px;line-height:1.65;color:#6b6355}
+  .compare b{color:#4f473a;font-weight:650}
+  .brand{font-size:12px;color:#5f584a;letter-spacing:.02em}
+  .chips{display:flex;gap:8px}
+  .chip{font-size:12px;color:#5d5546;background:#fff;border:1px solid var(--line);border-radius:999px;padding:8px 13px;white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="poster">
+  <div class="glow"></div>
+
+  <svg class="wires" viewBox="0 0 1600 900">
+    <defs>
+      <marker id="ah" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#3a342a" stroke="none"/>
+      </marker>
+      <marker id="ahr" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#d24a3c" stroke="none"/>
+      </marker>
+    </defs>
+
+    <!-- planner -> executor -->
+    <path d="M454 295 H486" marker-end="url(#ah)"/>
+    <!-- executor -> verifier -->
+    <path d="M850 370 V432" marker-end="url(#ah)"/>
+    <!-- verifier -> reflector (fail) -->
+    <path d="M494 515 H462" marker-end="url(#ah)" stroke="#d24a3c"/>
+    <!-- reflector -> executor (retry) -->
+    <path d="M259 440 V405 H790 V378" class="dash coral" marker-end="url(#ahr)"/>
+    <!-- verifier -> tower (pass) -->
+    <path d="M884 515 H980 V335 H1072" marker-end="url(#ah)"/>
+    <!-- tower -> acceptance -->
+    <path d="M1300 522 V562" marker-end="url(#ah)"/>
+    <!-- acceptance -> planner (next round) -->
+    <path d="M1300 300 V180 H259 V212" class="dash" marker-end="url(#ah)"/>
+  </svg>
+
+  <header class="head">
+    <div class="eyebrow"><i></i>AUTOHARNESS · 可验证增量循环</div>
+    <h1>一轮轮，把项目<em>垒起来</em></h1>
+    <p class="sub">不是一次生成就交差：拆成可验收的小步，做一步、验一步、改一步，每过一步就垒进项目。</p>
+  </header>
+
+  <!-- step 1 -->
+  <article class="step s1">
+    <div class="ic">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 7l2 2 3-3"/><path d="M12 6h8"/><path d="M4 14l2 2 3-3"/><path d="M12 13h8"/><path d="M4 21l2 2 3-3"/><path d="M12 20h8"/>
+      </svg>
+    </div>
+    <div class="kicker">STEP 01 · 规划</div>
+    <h2>挑一块小的</h2>
+    <p>按需求和验收标准，选一个能验证的小任务，且写清怎么算做完。</p>
+  </article>
+
+  <!-- step 2 -->
+  <article class="step s2">
+    <div class="ic">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l4 4"/>
+      </svg>
+    </div>
+    <div class="kicker">STEP 02 · 实现</div>
+    <h2>只做这一块</h2>
+    <p>写代码、改文件，只解决当前这一小块，不顺手扩大范围。</p>
+  </article>
+
+  <!-- step 3 -->
+  <article class="step s3">
+    <div class="ic">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="6"/><path d="M20 20l-4-4"/><path d="M8.4 11l1.8 1.8L14.4 9"/>
+      </svg>
+    </div>
+    <div class="kicker">STEP 03 · 验收</div>
+    <h2>换个人来验</h2>
+    <p>独立上下文真跑一遍，写清通过还是没过——实现的人不给自己打分。</p>
+  </article>
+
+  <!-- step 4 -->
+  <article class="step s4">
+    <div class="ic">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-3.9 10.6c.7.7 1 1.5 1 2.4h5.8c0-.9.3-1.7 1-2.4A6 6 0 0 0 12 3z"/>
+      </svg>
+    </div>
+    <div class="kicker">STEP 04 · 修复</div>
+    <h2>失败先诊断</h2>
+    <p>说清原因和具体改法，回到第 2 步重做，最多 3 次。</p>
+  </article>
+
+  <!-- tower -->
+  <div class="tower-label">项目 · 一轮垒一块</div>
+
+  <div class="block b3">
+    <span class="ver">v3</span><span class="bt">又过一块</span>
+    <span class="ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.2 4.2L19 7"/></svg></span>
+  </div>
+  <div class="block b2">
+    <span class="ver">v2</span><span class="bt">再过一块</span>
+    <span class="ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.2 4.2L19 7"/></svg></span>
+  </div>
+  <div class="block b1">
+    <span class="ver">v1</span><span class="bt">第一块通过</span>
+    <span class="ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.2 4.2L19 7"/></svg></span>
+  </div>
+
+  <!-- acceptance -->
+  <div class="accept">
+    <div class="kicker">DONE WHEN</div>
+    <h2>整体验收</h2>
+    <p>回到最初写的验收标准：全部满足才算完。</p>
+    <span class="result">→ done / partial</span>
+  </div>
+
+  <!-- wire labels -->
+  <div class="tag coral" style="left:452px;top:380px">重做 ≤ 3 次</div>
+  <div class="tag coral" style="left:458px;top:524px">没过</div>
+  <div class="tag mint" style="left:900px;top:474px">通过 → 垒一块</div>
+  <div class="tag loop" style="left:1088px;top:158px">还有小步？下一轮</div>
+
+  <!-- contrast note -->
+  <div class="compare">
+    <span class="x"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></span>
+    <p><b>普通 agent：</b>一次生成就交差，结果不可验证，也没法接着改。<br>AutoHarness 每过一小步就垒进项目，越做越完整。</p>
+  </div>
+
+  <!-- footer -->
+  <footer class="foot">
+    <div class="chips">
+      <span class="chip">每一步都写盘</span>
+      <span class="chip">断了能 resume</span>
+      <span class="chip">一次 run ≤ 90 次子代理调用</span>
+    </div>
+    <div class="brand">MIT · dsh-autoharness</div>
+  </footer>
+</div>
+</body>
+</html>

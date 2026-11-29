@@ -109,6 +109,10 @@ The panel is just a client of these routes; they are stable enough to build your
 
 ## How it works
 
+![How AutoHarness works](docs/workflow-poster.png)
+
+*Four small roles share one verifiable loop: the planner picks one increment, the executor builds it, an independent verifier runs the check, and a failed increment goes to the reflector before being retried. Every pass is stacked into the project; the run ends only when the original acceptance criteria are met.*
+
 ```
 requirement
    │
