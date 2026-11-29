@@ -380,7 +380,7 @@ window.__ModuleLoader__.load({
     }
 
     // 计划总览：默认一行紧凑的「需求 → 阶段」导图条；展开后是带增量的完整思维导图。
-    function renderMindMap(run, stOf, open, setOpen, size, setSize) {
+    function renderMindMap(run, stOf, open, setOpen, size, setSize, zoom, setZoom) {
       var mode = size || "compact";
       var incsOn = mode !== "mini";
       var showGoal = mode === "full";
@@ -512,7 +512,12 @@ window.__ModuleLoader__.load({
             }) : null,
             h("button", { className: "btn g", style: { padding: "2px 8px", fontSize: 11 }, onClick: function () { setOpen(!open); } }, open ? "收起导图" : "展开导图"))),
         strip,
-        open ? h("div", { style: { marginTop: 8 } }, h("svg", { viewBox: "0 0 " + W + " " + H, style: { width: "100%", height: "auto", display: "block", overflow: "visible" } }, edges, nodes)) : null);
+        open ? h("div", { style: { marginTop: 6, display: "flex", alignItems: "center", gap: 6 } },
+          h("span", { className: "mono faint", style: { fontSize: 11 } }, "大小"),
+          h("button", { className: "btn g", style: { padding: "1px 7px", fontSize: 12 }, onClick: function () { setZoom(Math.max(0.5, Math.round((zoom - 0.1) * 10) / 10)); } }, "－"),
+          h("span", { className: "mono", style: { fontSize: 11, minWidth: 34, textAlign: "center" } }, Math.round(zoom * 100) + "%"),
+          h("button", { className: "btn g", style: { padding: "1px 7px", fontSize: 12 }, onClick: function () { setZoom(Math.min(1, Math.round((zoom + 0.1) * 10) / 10)); } }, "＋")) : null,
+        open ? h("div", { style: { marginTop: 8 } }, h("svg", { viewBox: "0 0 " + W + " " + H, style: { width: (zoom * 100) + "%", height: "auto", display: "block", overflow: "visible" } }, edges, nodes)) : null);
     }
 
     // 真实 run 的计划树：需求 → 阶段 → 增量，可逐层展开 / 收起；状态着色，执行时实时反映。
@@ -669,7 +674,7 @@ window.__ModuleLoader__.load({
         statCard(doneSteps, "步完成", "var(--ok)"),
         statCard(failSteps, "步失败", failSteps ? "var(--fail)" : "var(--muted-foreground)"));
 
-      var mindMap = renderMindMap(run, stOf, opts.mapOpen, opts.setMapOpen, opts.mapSize, opts.setMapSize);
+      var mindMap = renderMindMap(run, stOf, opts.mapOpen, opts.setMapOpen, opts.mapSize, opts.setMapSize, opts.mapZoom, opts.setMapZoom);
       var flowCard = renderRunTree(run, stOf, sel, setSel, opts.collapsed || {}, opts.toggle || function () {});
 
       var stepsCard = h("div", { className: "card", style: { marginTop: 10 } },
@@ -810,6 +815,8 @@ window.__ModuleLoader__.load({
       var mapOpen = mapOpenState[0], setMapOpen = mapOpenState[1];
       var mapSizeState = React.useState("compact");
       var mapSize = mapSizeState[0], setMapSize = mapSizeState[1];
+      var mapZoomState = React.useState(0.8);
+      var mapZoom = mapZoomState[0], setMapZoom = mapZoomState[1];
       function togglePhase(id) {
         var next = {};
         Object.keys(collapsed).forEach(function (k) { next[k] = collapsed[k]; });
@@ -1023,6 +1030,8 @@ window.__ModuleLoader__.load({
             setMapOpen: setMapOpen,
             mapSize: mapSize,
             setMapSize: setMapSize,
+            mapZoom: mapZoom,
+            setMapZoom: setMapZoom,
           });
         }
         return h("div", { className: cls, style: pad },
@@ -1138,7 +1147,7 @@ window.__ModuleLoader__.load({
             h("div", { style: { marginTop: 10 } },
               h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
             h("div", { className: "mono faint", style: { marginTop: 10, fontSize: 12 } }, "提交后会按这次需求重新拆解；下面是最近一次运行的计划结构，先看个样子："),
-            renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen, mapSize, setMapSize),
+            renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen, mapSize, setMapSize, mapZoom, setMapZoom),
             renderRunTree(real, statusOfRun(real), sel, setSel, collapsed, togglePhase),
             h("div", { className: "row", style: { marginTop: 14 } },
               h("button", { className: "btn p", onClick: function () { setStage(3); } }, "查看执行 →")));
@@ -1236,7 +1245,7 @@ window.__ModuleLoader__.load({
           head, StageBar(stage, setStage),
           h("div", { style: { marginTop: 10 } },
             h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(2); } }, "← 计划")),
-          realCard, active, realActive ? renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen, mapSize, setMapSize) : null, progressChart, queueCard, agents,
+          realCard, active, realActive ? renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen, mapSize, setMapSize, mapZoom, setMapZoom) : null, progressChart, queueCard, agents,
           h("div", { className: "h", style: { marginTop: 14, fontSize: 12 } },
             h("span", { className: "mono faint" }, "事件 " + shown.length + "/" + EXEC.length),
             h("span", { className: "ok", style: { fontWeight: 600 } }, "完成 " + done),
