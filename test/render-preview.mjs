@@ -209,8 +209,23 @@ function ser(node) {
 }
 
 await settle();
-const view = process.env.AH_VIEW || "detail"; // home | list | detail
-if (view !== "home") {
+const view = process.env.AH_VIEW || "detail"; // home | list | detail | wizard
+if (view === "wizard") {
+  const byText = (s) => findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).trim() === s)[0];
+  const newBtn = findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).indexOf("新建任务") >= 0)[0];
+  if (!newBtn) throw new Error("没有找到「新建任务」入口");
+  newBtn.props.onClick();
+  await settle();
+  const opt = byText("交给 AI 优化需求 →");
+  if (!opt) throw new Error("没有找到「交给 AI 优化需求」");
+  opt.props.onClick();
+  await settle();
+  const planBtn = byText("确认，去拆解 →");
+  if (!planBtn) throw new Error("没有找到「确认，去拆解」");
+  planBtn.props.onClick();
+  await settle();
+}
+if (view !== "home" && view !== "wizard") {
   const tasksBtn = findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).trim() === "任务")[0];
   if (!tasksBtn) throw new Error("没有找到「任务」入口");
   tasksBtn.props.onClick();

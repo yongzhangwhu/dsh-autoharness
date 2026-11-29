@@ -379,24 +379,6 @@ window.__ModuleLoader__.load({
       return map;
     }
 
-    function renderRealPlan(plan, steps, sel, setSel) {
-      var statuses = deriveStatus(steps || []);
-      return h("div", { className: "card" },
-        h("div", { className: "h", style: { marginBottom: 8 } },
-          h("span", { className: "label", style: { margin: 0 } }, "真实计划 · " + plan.length + " 个增量"),
-          h("span", { className: "mono faint" }, "后端 plan")),
-        plan.map(function (p, i) {
-          var st = statuses[p.id] || "pending";
-          var col = st === "done" ? "var(--ok)" : st === "fail" ? "var(--fail)" : st === "running" ? "var(--info)" : "var(--faint)";
-          return h("div", { key: p.id, onClick: function () { setSel(sel === p.id ? null : p.id); }, style: { cursor: "pointer", padding: "9px 0", borderTop: i ? "1px solid var(--line)" : "none" } },
-            h("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
-              h("span", { className: "dot", style: { background: col, flex: "none" } }),
-              h("span", { className: "mono", style: { fontWeight: 700, flex: "none", width: 32 } }, p.id),
-              h("span", { style: { fontSize: 12.5 } }, p.goal)),
-            sel === p.id ? h("div", { className: "mono faint", style: { marginTop: 6, paddingLeft: 28 } }, "验收：" + (p.verify || "—")) : null);
-        }));
-    }
-
     // 真实 run 的计划流程图：阶段 → 增量，节点按状态着色，点节点看验收。
     // 和「新建任务」向导里的计划图共用同一套视觉语言。
     function renderRunFlow(run, stOf, sel, setSel, live) {
@@ -460,6 +442,23 @@ window.__ModuleLoader__.load({
         }));
     }
 
+    // 从 run 计算每个增量的展示状态：显式状态优先，pending 时用执行轨迹反推。
+    function statusOfRun(run) {
+      var steps = run.steps || [];
+      var plan = run.plan || [];
+      var phases = run.phases || [];
+      var increments = [];
+      phases.forEach(function (p) { (p.increments || []).forEach(function (x) { increments.push(x); }); });
+      var map = derivePlanStatuses(plan.concat(increments), steps);
+      return function (x) {
+        if (!x) return "pending";
+        var explicit = x.status;
+        var derived = map[x.id];
+        if (explicit && explicit !== "pending") return explicit;
+        return derived || explicit || "pending";
+      };
+    }
+
     // 单个 run 的详情：和「新建任务」同一套五步（需求 / 优化 / 计划 / 执行 / 交付），真实数据驱动。
     function autoDetailStage(run) {
       if (!run) return 0;
@@ -488,15 +487,7 @@ window.__ModuleLoader__.load({
       phases.forEach(function (p) {
         (p.increments || []).forEach(function (x) { increments.push(x); });
       });
-      var planStatus = derivePlanStatuses(plan.concat(increments), steps);
-      // 显式状态优先；但「pending」时用执行轨迹反推（正在跑的那个增量要显示运行中）
-      function stOf(x) {
-        if (!x) return "pending";
-        var explicit = x.status;
-        var derived = planStatus[x.id];
-        if (explicit && explicit !== "pending") return explicit;
-        return derived || explicit || "pending";
-      }
+      var stOf = statusOfRun(run);
       var counted = increments.length ? increments : plan;
       var totalIncs = counted.length;
       var doneIncs = counted.filter(function (x) { return stOf(x) === "done"; }).length;
@@ -979,18 +970,19 @@ window.__ModuleLoader__.load({
       }
 
       if (stage === 2) {
-        if (real && real.plan && real.plan.length) {
+        if (real && ((real.phases && real.phases.length) || (real.plan && real.plan.length))) {
           return h("div", { className: cls, style: pad },
             head, StageBar(2),
             h("div", { style: { marginTop: 10 } },
               h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
-            renderRealPlan(real.plan, real.steps, sel, setSel),
+            h("div", { className: "mono faint", style: { marginTop: 10, fontSize: 12 } }, "提交后会按这次需求重新拆解；下面是最近一次运行的计划结构，先看个样子："),
+            renderRunFlow(real, statusOfRun(real), sel, setSel, false),
             h("div", { className: "row", style: { marginTop: 14 } },
               h("button", { className: "btn p", onClick: function () { setStage(3); } }, "查看执行 →")));
         }
         var planStatuses = {};
         LAYERS.forEach(function (ly) { ly.nodes.forEach(function (n) { planStatuses[n.id] = n.status; }); });
-        var graph = renderFlowchart(planStatuses, sel, setSel, "增量 DAG · 10 节点 · 11 依赖");
+        var graph = renderFlowchart(planStatuses, sel, setSel, "计划预览 · 增量 DAG（示例）");
         var detail = sel ? NODE_DETAIL[sel] : null;
         var detailCard = detail ? h("div", { className: "card accent", style: { marginTop: 10 } },
           h("div", { className: "kv" },
@@ -1026,7 +1018,10 @@ window.__ModuleLoader__.load({
               h("span", { className: "mono faint" }, running.label)),
             h("div", { className: "mono muted", style: { marginTop: 6 } }, running.detail)) : null;
 
-        var progressChart = renderFlowchart(deriveStatus(shown), sel, setSel, "执行进展 · 实时");
+        var hasRealPlan = realActive && (((real.phases || []).length) || ((real.plan || []).length));
+        var progressChart = hasRealPlan
+          ? renderRunFlow(real, statusOfRun(real), sel, setSel, true)
+          : renderFlowchart(deriveStatus(shown), sel, setSel, "执行进展 · 实时");
 
         var realSteps = real && real.steps ? real.steps : [];
         var realCard = realActive && realSteps.length ? h("div", { className: "card", style: { borderColor: "var(--accent)" } },
