@@ -1,7 +1,7 @@
 {
   "name": "dsh-autoharness",
   "version": "2.1.1",
-  "description": "Autonomous, verifiable task execution for DeepSeek Harness: two-level planning, independent verification, reflect-and-repair, resume, and a live panel.",
+  "description": "Autonomous, verifiable task execution for DeepSeek Harness: recursive planning down to executable leaves, independent verification, reflect-and-repair, resume, and a live panel.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -21,6 +21,7 @@
   },
   "files": [
     "index.js",
+    "lib",
     "client.js",
     "cordis.patch.yml",
     "README.md",
@@ -32,7 +33,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node test/verdict.mjs && node test/plan-tree.mjs && node test/panel-harness.mjs && node test/host-routes.mjs",
+    "test": "node test/verdict.mjs && node test/plan-tree.mjs && node test/integration-recursive.mjs && node test/panel-harness.mjs && node test/host-routes.mjs",
     "preview": "node test/render-preview.mjs"
   },
   "license": "MIT",
