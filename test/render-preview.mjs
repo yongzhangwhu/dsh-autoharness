@@ -244,10 +244,15 @@ if (view === "detail") {
   if (textOf(tree).indexOf(pick.task.slice(0, 40)) < 0) {
     throw new Error("点开后显示的不是 " + pick.runId + "：可能列表里有同前缀任务，卡片匹配错了");
   }
-  // AH_MAP=1 展开思维导图
+  // AH_MAP=1 展开思维导图；AH_MAPSIZE=mini|compact|full 选大小
   if (process.env.AH_MAP === "1") {
     const mapBtn = findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).trim() === "展开导图")[0];
     if (mapBtn) { mapBtn.props.onClick(); await settle(); }
+    const sizeLabel = { mini: "迷你", compact: "紧凑", full: "标准" }[process.env.AH_MAPSIZE];
+    if (sizeLabel) {
+      const sizeBtn = findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).trim() === sizeLabel)[0];
+      if (sizeBtn) { sizeBtn.props.onClick(); await settle(); }
+    }
   }
   // AH_STAGE=0..4 切到某一步（需求 / 优化 / 计划 / 执行 / 交付）
   if (process.env.AH_STAGE !== undefined) {

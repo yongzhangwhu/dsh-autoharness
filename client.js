@@ -380,7 +380,10 @@ window.__ModuleLoader__.load({
     }
 
     // 计划总览：默认一行紧凑的「需求 → 阶段」导图条；展开后是带增量的完整思维导图。
-    function renderMindMap(run, stOf, open, setOpen) {
+    function renderMindMap(run, stOf, open, setOpen, size, setSize) {
+      var mode = size || "compact";
+      var incsOn = mode !== "mini";
+      var showGoal = mode === "full";
       var phases = run.phases || [];
       var plan = run.plan || [];
       var groups = phases.length
@@ -427,11 +430,12 @@ window.__ModuleLoader__.load({
 
       // 展开后的完整导图
       var W = 340, PAD = 8;
-      var RW = 74, RH = 38, PW = 96, PH = 38, IW = 116, IH = 34;
+      var RW = 74, RH = 38, PW = 96, PH = 38, IW = 116, IH = showGoal ? 34 : 24;
       var GX = 18, GY = 8, IS = 4;
       var x0 = PAD, x1 = x0 + RW + GX, x2 = x1 + PW + GX;
 
       var blocks = groups.map(function (g) {
+        if (!incsOn) return { g: g, h: PH, incH: 0 };
         var incH = g.items.length ? g.items.length * IH + (g.items.length - 1) * IS : IH;
         return { g: g, h: Math.max(PH, incH), incH: incH };
       });
@@ -470,7 +474,7 @@ window.__ModuleLoader__.load({
           h("text", { x: x1 + PW - 8, y: b.phaseY + 15, textAnchor: "end", fill: "var(--subtle-foreground)", fontSize: 8, fontFamily: "JetBrains Mono, ui-monospace, Consolas, monospace" }, pi.done + "/" + g.items.length),
           h("text", { x: x1 + 8, y: b.phaseY + 29, fill: "var(--muted-foreground)", fontSize: 8.5 }, cut(g.title, 8)));
 
-        if (!g.items.length) {
+        if (incsOn && !g.items.length) {
           var iy0 = b.incTop;
           edges.push(h("path", {
             d: "M " + (x1 + PW) + " " + ey + " C " + (x1 + PW + GX / 2) + " " + ey + ", " + (x2 - GX / 2) + " " + (iy0 + IH / 2) + ", " + x2 + " " + (iy0 + IH / 2),
@@ -479,7 +483,7 @@ window.__ModuleLoader__.load({
           nodes.push(
             h("rect", { x: x2, y: iy0, width: IW, height: IH, rx: 7, fill: "var(--secondary)", stroke: "var(--border)", strokeDasharray: "3 3" }),
             h("text", { x: x2 + 9, y: iy0 + 20, fill: "var(--subtle-foreground)", fontSize: 8.5 }, "正在拆解…"));
-        } else {
+        } else if (incsOn) {
           g.items.forEach(function (x, i) {
             var iy = b.incTop + i * (IH + IS);
             var st2 = stOf(x);
@@ -493,7 +497,7 @@ window.__ModuleLoader__.load({
               h("circle", { cx: x2 + 9, cy: iy + 13, r: 2.5, fill: c2 }),
               h("text", { x: x2 + 16, y: iy + 13, fill: "var(--foreground)", fontSize: 8.5, fontWeight: 700, fontFamily: "JetBrains Mono, ui-monospace, Consolas, monospace" }, x.id),
               h("text", { x: x2 + IW - 6, y: iy + 13, textAnchor: "end", fill: "var(--subtle-foreground)", fontSize: 8 }, label(st2)),
-              h("text", { x: x2 + 16, y: iy + 26, fill: "var(--muted-foreground)", fontSize: 8 }, cut(x.goal, 11)));
+              showGoal ? h("text", { x: x2 + 16, y: iy + 26, fill: "var(--muted-foreground)", fontSize: 8 }, cut(x.goal, 11)) : null);
           });
         }
       });
@@ -501,7 +505,12 @@ window.__ModuleLoader__.load({
       return h("div", { className: "card", style: { marginTop: 10, padding: "8px 10px 6px" } },
         h("div", { className: "h", style: { marginBottom: 6 } },
           h("span", { className: "label", style: { margin: 0 } }, "思维导图"),
-          h("button", { className: "btn g", style: { padding: "2px 8px", fontSize: 11 }, onClick: function () { setOpen(!open); } }, open ? "收起导图" : "展开导图")),
+          h("span", { style: { display: "flex", alignItems: "center", gap: 4 } },
+            open ? ["mini", "compact", "full"].map(function (k) {
+              var lb = k === "mini" ? "迷你" : k === "compact" ? "紧凑" : "标准";
+              return h("button", { key: k, className: "btn " + (mode === k ? "p" : "g"), style: { padding: "2px 7px", fontSize: 11 }, onClick: function () { setSize(k); } }, lb);
+            }) : null,
+            h("button", { className: "btn g", style: { padding: "2px 8px", fontSize: 11 }, onClick: function () { setOpen(!open); } }, open ? "收起导图" : "展开导图"))),
         strip,
         open ? h("div", { style: { marginTop: 8 } }, h("svg", { viewBox: "0 0 " + W + " " + H, style: { width: "100%", height: "auto", display: "block", overflow: "visible" } }, edges, nodes)) : null);
     }
@@ -660,7 +669,7 @@ window.__ModuleLoader__.load({
         statCard(doneSteps, "步完成", "var(--ok)"),
         statCard(failSteps, "步失败", failSteps ? "var(--fail)" : "var(--muted-foreground)"));
 
-      var mindMap = renderMindMap(run, stOf, opts.mapOpen, opts.setMapOpen);
+      var mindMap = renderMindMap(run, stOf, opts.mapOpen, opts.setMapOpen, opts.mapSize, opts.setMapSize);
       var flowCard = renderRunTree(run, stOf, sel, setSel, opts.collapsed || {}, opts.toggle || function () {});
 
       var stepsCard = h("div", { className: "card", style: { marginTop: 10 } },
@@ -799,6 +808,8 @@ window.__ModuleLoader__.load({
       var collapsed = collapsedState[0], setCollapsed = collapsedState[1];
       var mapOpenState = React.useState(false);
       var mapOpen = mapOpenState[0], setMapOpen = mapOpenState[1];
+      var mapSizeState = React.useState("compact");
+      var mapSize = mapSizeState[0], setMapSize = mapSizeState[1];
       function togglePhase(id) {
         var next = {};
         Object.keys(collapsed).forEach(function (k) { next[k] = collapsed[k]; });
@@ -1010,6 +1021,8 @@ window.__ModuleLoader__.load({
             toggle: togglePhase,
             mapOpen: mapOpen,
             setMapOpen: setMapOpen,
+            mapSize: mapSize,
+            setMapSize: setMapSize,
           });
         }
         return h("div", { className: cls, style: pad },
@@ -1125,7 +1138,7 @@ window.__ModuleLoader__.load({
             h("div", { style: { marginTop: 10 } },
               h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
             h("div", { className: "mono faint", style: { marginTop: 10, fontSize: 12 } }, "提交后会按这次需求重新拆解；下面是最近一次运行的计划结构，先看个样子："),
-            renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen),
+            renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen, mapSize, setMapSize),
             renderRunTree(real, statusOfRun(real), sel, setSel, collapsed, togglePhase),
             h("div", { className: "row", style: { marginTop: 14 } },
               h("button", { className: "btn p", onClick: function () { setStage(3); } }, "查看执行 →")));
@@ -1223,7 +1236,7 @@ window.__ModuleLoader__.load({
           head, StageBar(stage, setStage),
           h("div", { style: { marginTop: 10 } },
             h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(2); } }, "← 计划")),
-          realCard, active, realActive ? renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen) : null, progressChart, queueCard, agents,
+          realCard, active, realActive ? renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen, mapSize, setMapSize) : null, progressChart, queueCard, agents,
           h("div", { className: "h", style: { marginTop: 14, fontSize: 12 } },
             h("span", { className: "mono faint" }, "事件 " + shown.length + "/" + EXEC.length),
             h("span", { className: "ok", style: { fontWeight: 600 } }, "完成 " + done),
