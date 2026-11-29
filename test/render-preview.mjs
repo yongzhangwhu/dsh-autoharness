@@ -254,6 +254,8 @@ if (view === "detail") {
   if (process.env.AH_MAP === "1") {
     const mapBtn = findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).trim() === "展开导图")[0];
     if (mapBtn) { mapBtn.props.onClick(); await settle(); }
+    const firstNode = findAll(tree, (n) => n.type === "g" && typeof n.props.onClick === "function")[0];
+    if (firstNode) { firstNode.props.onClick(); await settle(); }
     const sizeLabel = { mini: "迷你", compact: "紧凑", full: "标准" }[process.env.AH_MAPSIZE];
     if (sizeLabel) {
       const sizeBtn = findAll(tree, (n) => typeof n.props.onClick === "function" && textOf(n).trim() === sizeLabel)[0];
