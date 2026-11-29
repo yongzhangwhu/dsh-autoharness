@@ -502,23 +502,24 @@ window.__ModuleLoader__.load({
         }
       });
 
-      return h("div", { className: "card", style: { marginTop: 10, padding: "8px 10px 6px" } },
+      var modeLabel = mode === "mini" ? "迷你" : mode === "compact" ? "紧凑" : "标准";
+      var sizeBtns = ["mini", "compact", "full"].map(function (k) {
+        var lb = k === "mini" ? "迷你" : k === "compact" ? "紧凑" : "标准";
+        return h("button", { type: "button", key: k, className: "btn " + (mode === k ? "p" : "g"), style: { padding: "4px 12px", fontSize: 12 }, onClick: function () { setSize(k); } }, lb);
+      });
+      return h("div", { className: "card", style: { marginTop: 10, padding: "8px 10px 10px" } },
         h("div", { className: "h", style: { marginBottom: 6 } },
           h("span", { className: "label", style: { margin: 0 } }, "思维导图"),
-          h("span", { style: { display: "flex", alignItems: "center", gap: 4 } },
-            open ? ["mini", "compact", "full"].map(function (k) {
-              var lb = k === "mini" ? "迷你" : k === "compact" ? "紧凑" : "标准";
-              return h("button", { type: "button", key: k, className: "btn " + (mode === k ? "p" : "g"), style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setSize(k); } }, lb);
-            }) : null,
-            h("button", { type: "button", className: "btn g", style: { padding: "2px 8px", fontSize: 11 }, onClick: function () { setOpen(!open); } }, open ? "收起导图" : "展开导图"))),
+          h("button", { type: "button", className: "btn g", style: { padding: "2px 8px", fontSize: 11 }, onClick: function () { setOpen(!open); } }, open ? "收起导图" : "展开导图")),
         strip,
-        open ? h("div", { style: { marginTop: 6, display: "flex", alignItems: "center", gap: 6 } },
+        open ? h("div", { style: { marginTop: 8 } }, h("svg", { viewBox: "0 0 " + W + " " + H, style: { width: (zoom * 100) + "%", height: "auto", display: "block", overflow: "visible" } }, edges, nodes)) : null,
+        open ? h("div", { style: { marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--line)", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" } },
           h("span", { className: "mono faint", style: { fontSize: 11 } }, "大小"),
-          h("button", { type: "button", className: "btn g", style: { padding: "1px 9px", fontSize: 13 }, onClick: function () { setZoom(Math.max(0.5, Math.round((zoom - 0.1) * 10) / 10)); } }, "－"),
-          h("span", { className: "mono", style: { fontSize: 11, minWidth: 34, textAlign: "center" } }, Math.round(zoom * 100) + "%"),
-          h("span", { className: "mono faint", style: { fontSize: 11, marginLeft: 4 } }, "当前 " + (mode === "mini" ? "迷你" : mode === "compact" ? "紧凑" : "标准")),
-          h("button", { type: "button", className: "btn g", style: { padding: "1px 9px", fontSize: 13 }, onClick: function () { setZoom(Math.min(1, Math.round((zoom + 0.1) * 10) / 10)); } }, "＋")) : null,
-        open ? h("div", { style: { marginTop: 8 } }, h("svg", { viewBox: "0 0 " + W + " " + H, style: { width: (zoom * 100) + "%", height: "auto", display: "block", overflow: "visible" } }, edges, nodes)) : null);
+          sizeBtns,
+          h("span", { className: "mono", style: { fontSize: 11, marginLeft: "auto", minWidth: 34, textAlign: "center" } }, Math.round(zoom * 100) + "%"),
+          h("button", { type: "button", className: "btn g", style: { padding: "3px 9px", fontSize: 13 }, onClick: function () { setZoom(Math.max(0.5, Math.round((zoom - 0.1) * 10) / 10)); } }, "－"),
+          h("button", { type: "button", className: "btn g", style: { padding: "3px 9px", fontSize: 13 }, onClick: function () { setZoom(Math.min(1, Math.round((zoom + 0.1) * 10) / 10)); } }, "＋"),
+          h("span", { className: "mono faint", style: { fontSize: 11 } }, "当前 " + modeLabel)) : null);
     }
 
     // 真实 run 的计划树：需求 → 阶段 → 增量，可逐层展开 / 收起；状态着色，执行时实时反映。
