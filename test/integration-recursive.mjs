@@ -38,9 +38,33 @@ const legacyRun = {
     },
   ],
 };
+const displayRun = {
+  runId: "run-display-1",
+  task: "展示 id 的旧 run",
+  type: "code",
+  acceptance: "",
+  status: "interrupted",
+  phase: "executing",
+  current: "P1",
+  createdAt: Date.now() - 4000,
+  steps: [],
+  plan: [{ id: "P1", goal: "展示目标", verify: "展示验收", status: "pending" }],
+  phases: [
+    {
+      id: "P1",
+      title: "展示阶段",
+      goal: "展示目标",
+      verify: "展示验收",
+      leaf: true,
+      status: "pending",
+      increments: [{ id: "P1-A1", nodeId: "P1", goal: "展示目标", verify: "展示验收", status: "pending" }],
+    },
+  ],
+  warnings: [{ kind: "leaf-cap", message: "展示用 warning" }],
+};
 fs.writeFileSync(
   path.join(tempHome, ".dsh", "autoharness-runs.json"),
-  JSON.stringify([legacyRun], null, 2),
+  JSON.stringify([legacyRun, displayRun], null, 2),
   "utf8"
 );
 
@@ -174,6 +198,13 @@ function routeGet(routePath, url) {
   });
 }
 
+try {
+  // 列表接口：currentDisplay 用面板展示 id，warningCount 透出
+  const initialList = JSON.parse((await routeGet("/autoharness/api/v1/runs", "/autoharness/api/v1/runs")).body);
+  const displayRow = (initialList.runs || []).find((x) => x.runId === "run-display-1");
+  eq("列表: currentDisplay 用展示 id", displayRow && displayRow.currentDisplay, "P1-A1");
+  eq("列表: warningCount 透出", displayRow && displayRow.warningCount, 1);
+
 // ---------- 场景 1：递归拆解 + 叶子执行 + id 结构 ----------
 {
   plannerScript = [
@@ -203,6 +234,7 @@ function routeGet(routePath, url) {
   eq("场景1: planner 调用 3 次", plannerPrompts.length, 3);
   check("场景1: 第一次 prompt 是整体任务", plannerPrompts[0].indexOf("递归任务一") >= 0);
   check("场景1: 后续 prompt 带当前节点 id", plannerPrompts[1].indexOf("P1") >= 0);
+  check("场景1: planner prompt 带叶子估算上限", plannerPrompts[0].indexOf("叶子估算上限 27") >= 0, "prompt 缺少 maxLeaves");
   eq("场景1: status done", r.status, "done");
   eq("场景1: 顶层 phases 2 个", r.phases.length, 2);
   eq("场景1: 嵌套 children 结构", ids(r.phases[0].children), "P1.1,P1.2");
@@ -331,7 +363,7 @@ function routeGet(routePath, url) {
   eq("场景5: 树根上卷为 fail", persisted.tree.status, "fail");
 }
 
-// ---------- 场景 6：执行预算耗尽 → 剩余叶子 pending、run partial、warning（不是 error） ----------
+// ---------- 场景 6a：规划超叶子上限 → 本轮不执行、resume 后完成 ----------
 {
   const fifty = {
     leaf: false,
@@ -348,19 +380,64 @@ function routeGet(routePath, url) {
   verifyCalls = [];
   reflectCalls = [];
   verifierPass = () => true;
-  const r = await run({ task: "预算耗尽任务", type: "code" });
-  check("场景6: 预算耗尽不把 run 标 error", !r.error, r.error || "");
-  eq("场景6: run 状态 partial", r.status, "partial");
-  eq("场景6: 50 个叶子全部保留", r.plan.length, 50);
-  check("场景6: 一部分叶子已 done", r.plan.some((x) => x.status === "done"), "");
-  check("场景6: 剩余叶子保留为 pending", r.plan.some((x) => x.status === "pending"), "");
-  check("场景6: 工具返回 warningCount", r.warningCount >= 1, "warningCount=" + r.warningCount);
-  check("场景6: steps 记录预算耗尽", r.steps.some((s) => s.label === "执行预算耗尽"));
+  const r = await run({ task: "叶子超限任务", type: "code" });
+  eq("场景6a: run 状态 partial", r.status, "partial");
+  eq("场景6a: 50 个叶子全部保留", r.plan.length, 50);
+  eq("场景6a: 本轮实际执行不超过叶子上限", execCalls.length, 27);
+  eq("场景6a: 超限叶子保持 pending", r.plan.filter((x) => x.status === "pending").length, 23);
+  check("场景6a: 工具返回 warningCount", r.warningCount >= 1, "warningCount=" + r.warningCount);
+  check("场景6a: steps 记录跳过超限叶子", r.steps.some((s) => s.label === "跳过超限叶子"));
+  const persisted = JSON.parse((await routeGet("/autoharness/api/state", "/autoharness/api/state?run=" + r.runId)).body);
+  const treeLeaves = [];
+  (function walk(n) { if (!n) return; if (n.leaf || !(n.children || []).length) treeLeaves.push(n); else n.children.forEach(walk); })(persisted.tree);
+  const overCapLeaves = treeLeaves.filter((leaf) => leaf.overCap);
+  eq("场景6a: 超限叶子带 overCap 标记", overCapLeaves.length, 23);
+  eq("场景6a: 超限叶子都还是 pending", overCapLeaves.every((leaf) => leaf.status === "pending"), true);
+  const kinds = (persisted.warnings || []).map((w) => w.kind);
+  check("场景6a: warnings 含 leaf-cap", kinds.indexOf("leaf-cap") >= 0, kinds.join(","));
+  check("场景6a: warnings 含 leaf-cap-skipped", kinds.indexOf("leaf-cap-skipped") >= 0, kinds.join(","));
+
+  // resume：新预算清除 overCap，不重新规划，执行剩下 23 个 pending 叶子
+  plannerScript = [];
+  plannerPrompts = [];
+  execCalls = [];
+  verifyCalls = [];
+  reflectCalls = [];
+  verifierPass = () => true;
+  const resumed = await run({ resume: r.runId });
+  eq("场景6a: resume 不重新规划", plannerPrompts.length, 0);
+  eq("场景6a: resume 后完成", resumed.status, "done");
+  eq("场景6a: resume 执行剩余 23 个叶子", execCalls.length, 23);
+  eq("场景6a: resume 后所有叶子 done", resumed.plan.every((x) => x.status === "done"), true);
+}
+
+// ---------- 场景 6b：执行预算耗尽 → 剩余叶子 pending、run partial、warning（不是 error） ----------
+{
+  const twelve = {
+    leaf: false,
+    children: Array.from({ length: 12 }, (_, i) => ({
+      title: "必败叶子 " + (i + 1),
+      goal: "必败目标 " + (i + 1),
+      verify: "必败验收 " + (i + 1),
+      leaf: true,
+    })),
+  };
+  plannerScript = [JSON.stringify(twelve)];
+  plannerPrompts = [];
+  execCalls = [];
+  verifyCalls = [];
+  reflectCalls = [];
+  verifierPass = () => false;
+  const r = await run({ task: "执行预算耗尽任务", type: "code" });
+  check("场景6b: 预算耗尽不把 run 标 error", !r.error, r.error || "");
+  eq("场景6b: run 状态 partial", r.status, "partial");
+  eq("场景6b: 叶子全部保留", r.plan.length, 12);
+  check("场景6b: 未跑完的叶子保留为 pending", r.plan.some((x) => x.status === "pending"), "");
+  check("场景6b: steps 记录预算耗尽", r.steps.some((s) => s.label === "执行预算耗尽"));
   const persisted = JSON.parse((await routeGet("/autoharness/api/state", "/autoharness/api/state?run=" + r.runId)).body);
   const kinds = (persisted.warnings || []).map((w) => w.kind);
-  check("场景6: warnings 含 execution-budget", kinds.indexOf("execution-budget") >= 0, kinds.join(","));
-  check("场景6: warnings 含 leaf-cap", kinds.indexOf("leaf-cap") >= 0, kinds.join(","));
-  eq("场景6: 树根状态 partial", persisted.tree.status, "partial");
+  check("场景6b: warnings 含 execution-budget", kinds.indexOf("execution-budget") >= 0, kinds.join(","));
+  eq("场景6b: 树根状态 partial", persisted.tree.status, "partial");
 }
 
 // ---------- 场景 7：规划中途失败 → split 已落盘（半棵树可见、planningComplete=false） ----------
@@ -383,9 +460,32 @@ function routeGet(routePath, url) {
   eq("场景7: split 后的半棵树已落盘", persisted.tree && persisted.tree.children.length, 1);
   eq("场景7: 半棵树子节点 id", persisted.tree.children[0].id, "P1");
   eq("场景7: planningComplete 仍为 false", persisted.planningComplete, false);
+
+  // 半棵树 resume：丢弃半成品重新规划，然后正常完成
+  plannerScript = [
+    JSON.stringify({
+      leaf: false,
+      children: [
+        { title: "重规划 A", goal: "重规划 A 目标", verify: "检查 A", leaf: true },
+        { title: "重规划 B", goal: "重规划 B 目标", verify: "检查 B", leaf: true },
+      ],
+    }),
+  ];
+  plannerPrompts = [];
+  execCalls = [];
+  verifyCalls = [];
+  reflectCalls = [];
+  verifierPass = () => true;
+  const resumed = await run({ resume: r.runId });
+  eq("场景7: resume 会重新规划半棵树", plannerPrompts.length, 1);
+  eq("场景7: 重规划后完成", resumed.status, "done");
+  eq("场景7: 重规划后两个叶子都执行", resumed.plan.length, 2);
+  eq("场景7: 重规划后叶子 done", resumed.plan.every((x) => x.status === "done"), true);
 }
 
-fs.rmSync(tempHome, { recursive: true, force: true });
+} finally {
+  fs.rmSync(tempHome, { recursive: true, force: true });
+}
 const summary = failed ? failed + " 项失败" : "全部 " + passed + " 项通过";
 console.log("\n" + summary);
 process.exitCode = failed ? 1 : 0;

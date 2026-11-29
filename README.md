@@ -122,8 +122,8 @@ run.status    = done | partial          (run never becomes "fail")
 
 - The loop lives in host code (`index.js`), not in a model prompt, so it is deterministic.
 - Every role is a **fresh subagent** (`startActivation` + `delivery: "caller"`); no cross-turn context leaks into the next role.
-- Planning and execution share a budget of 90 subagent calls: planning may use at most 36 (40%), max depth is 5, and the estimated leaf cap is `(90 - 36) / 2 = 27`. If execution runs out of budget, remaining leaves are kept as `pending` and the run ends as `partial` with a warning instead of an error.
-- Planner output is never truncated: 6 children means 6 children; more than 8 or more than the leaf cap only records a warning (extra leaves stay `pending`, nothing is dropped).
+- Planning and execution share a budget of 90 subagent calls: planning may use at most 36 (40%), max depth is 5, and the estimated leaf cap is `(90 - 36) / 2 = 27`. Leaves above the cap get `overCap: true` and stay `pending` — they are **not executed in this run**, so the run ends as `partial` with a warning. `resume` starts with a fresh budget, clears `overCap`, and executes those leaves. If execution still runs out of budget mid-run, remaining leaves are kept as `pending`, the run ends as `partial`, and an `execution-budget` warning is recorded instead of an error.
+- Planner output is never truncated: 6 children means 6 children; more than 8 or more than the leaf cap only records a warning (over-cap leaves stay `pending` with `overCap`, nothing is dropped).
 - State is written to disk after meaningful steps (including each planning split), which is what makes `resume` possible. Legacy runs with `phases[].increments` are migrated to leaf children on resume.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the data model, statuses and verification strategies.
@@ -146,7 +146,7 @@ npm run preview   # render the detail page to test/out/run-detail.html
 | Test | Covers |
 |---|---|
 | `test/plan-tree.mjs` | Pure plan-tree logic with a scripted fake planner: parse aliases/fences/arrays, leaf-vs-split decision, depth/budget/leaf-cap stops, no truncation, id uniqueness, status rollup, legacy migration, panel view (no duplicated leaf id) |
-| `test/integration-recursive.mjs` | Real `autoharness_run` loop with fake subagents: recursive split → serial leaf execution, sibling failure does not block, rollup → run status, execution-budget exhaustion keeps pending leaves, resume skips done, legacy migration, `syncPlanState` panel derivation |
+| `test/integration-recursive.mjs` | Real `autoharness_run` loop with fake subagents: recursive split → serial leaf execution, sibling failure does not block, rollup → run status, over-cap leaves skipped then completed on resume, execution-budget exhaustion keeps pending leaves, resume skips done, legacy migration, half-tree replanning, `syncPlanState` panel derivation |
 | `test/panel-harness.mjs` | Panel rendering and navigation with a minimal React shim + fake `fetch`: task list, done/running/error/interrupted/tree detail, no duplicate leaf row, polling does not overwrite the selected run, back navigation |
 | `test/host-routes.mjs` | Host web routes with a temp `HOME` copy of the run file: route registration, list/detail, 404, startup `interrupted` marking, file left untouched elsewhere |
 | `test/verdict.mjs` | `judgeVerdict` regression cases (VERDICT line, MAIN_EXIT, negative tests) |

@@ -394,7 +394,11 @@ eq("迁移: 叶子保留 verify", legacyNoInc.children[0].verify, "产物存在"
   const leaves = flattenLeaves(root);
   eq("叶子上限: 到限后停止下钻（B 不再调 planner）", spawn.calls.length, 2);
   eq("叶子上限: 不静默丢弃，叶子全部保留", leaves.length, 4);
-  eq("叶子上限: 多出的叶子标 pending", leaves.filter((n) => n.status === "pending").length, 4);
+  eq("叶子上限: 多出的叶子标 pending 且带 overCap", leaves.filter((n) => n.overCap && n.status === "pending").length, 2);
+  eq("叶子上限: 超限叶子带 overCap", leaves.filter((n) => n.overCap).length, 2);
+  eq("叶子上限: 限额内叶子不带 overCap", leaves.filter((n) => !n.overCap).map((n) => n.id).join(","), "P1.1,P1.2");
+  eq("叶子上限: 超限叶子 id", leaves.filter((n) => n.overCap).map((n) => n.id).join(","), "P1.3,P2");
+  eq("叶子上限: 超限叶子状态 pending", leaves.filter((n) => n.overCap).every((n) => n.status === "pending"), true);
   const capEvents = events.filter((e) => e.event === "leafcap");
   check("叶子上限: 记录 leafcap 告警", capEvents.length >= 1, "events=" + capEvents.length);
   eq("叶子上限: 告警带估算上限", capEvents[capEvents.length - 1].maxLeaves, 2);

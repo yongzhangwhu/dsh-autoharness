@@ -234,6 +234,7 @@ window.__ModuleLoader__.load({
       if (st === "partial") return { cls: "p-warn", label: "部分完成", dot: "var(--warn)" };
       if (st === "interrupted") return { cls: "p-warn", label: "已中断", dot: "var(--warn)" };
       if (st === "fail" || st === "error") return { cls: "p-fail", label: "失败", dot: "var(--fail)" };
+      if (st === "running") return { cls: "p-run", label: "运行中", dot: "var(--info)", live: true };
       if (st === "executing") return { cls: "p-run", label: "执行中", dot: "var(--info)", live: true };
       if (st === "planning") return { cls: "p-run", label: "规划中", dot: "var(--info)", live: true };
       if (st === "pending") return { cls: "p-q", label: "等待", dot: "var(--faint)" };
@@ -667,6 +668,20 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // 当前叶子的展示 id：面板视图里顶层叶子阶段的增量是 <id>-A1（nodeId 回指），
+    // 详情/列表都显示展示 id；找不到映射时回退原始 id。
+    function displayLeafId(run, id) {
+      if (!run || !id) return id || null;
+      var phases = run.phases || [];
+      for (var i = 0; i < phases.length; i++) {
+        var items = phases[i].increments || [];
+        for (var j = 0; j < items.length; j++) {
+          if (items[j].nodeId === id) return items[j].id;
+        }
+      }
+      return id;
+    }
+
     // 单个 run 的详情：和「新建任务」同一套五步（需求 / 优化 / 计划 / 执行 / 交付），真实数据驱动。
     function autoDetailStage(run) {
       if (!run) return 0;
@@ -717,8 +732,22 @@ window.__ModuleLoader__.load({
       var meta = h("div", { className: "mono faint", style: { marginTop: 10, fontSize: 12 } },
         (run.type || "code") + " · " + run.runId + " · 创建 " + fmtTime(run.createdAt) + (live ? "" : span ? " · 耗时 " + span : ""));
 
+      var currentDisplay = displayLeafId(run, run.current);
       var currentLine = live && run.current
-        ? h("div", { className: "mono info", style: { marginTop: 8, fontSize: 12 } }, "当前增量 · " + run.current)
+        ? h("div", { className: "mono info", style: { marginTop: 8, fontSize: 12 } }, "当前增量 · " + currentDisplay)
+        : null;
+
+      // 非致命告警（叶子超限、预算耗尽等）：详情页始终可见，旧 run 没有 warnings 时不渲染。
+      var warnings = run.warnings || [];
+      var warningsCard = warnings.length
+        ? h("div", { className: "card", style: { marginTop: 10, borderColor: "var(--warn)" } },
+            h("div", { className: "h", style: { marginBottom: 6 } },
+              h("span", { className: "label", style: { margin: 0, color: "var(--warn)" } }, "告警 · " + warnings.length + " 条"),
+              h("span", { className: "mono faint" }, warnings.slice(0, 3).map(function (w) { return w.kind || ""; }).filter(Boolean).join(" · "))),
+            warnings.slice(0, 3).map(function (w, i) {
+              return h("div", { key: "w" + i, className: "mono faint", style: { fontSize: 11.5, lineHeight: 1.6, wordBreak: "break-word", marginTop: i ? 3 : 0 } }, (w.kind ? "[" + w.kind + "] " : "") + (w.message || ""));
+            }),
+            warnings.length > 3 ? h("div", { className: "mono faint", style: { fontSize: 11.5, marginTop: 3 } }, "还有 " + (warnings.length - 3) + " 条，见 /state") : null)
         : null;
 
       var statCard = function (value, label, color) {
@@ -793,13 +822,13 @@ window.__ModuleLoader__.load({
 
       // ④ 执行：当前增量 + 进度统计 + 执行轨迹（不再重复整棵计划树）
       var curInc = null;
-      counted.forEach(function (x) { if (x.id === run.current) curInc = x; });
+      counted.forEach(function (x) { if (x.id === run.current || x.nodeId === run.current) curInc = x; });
       var currentCard = live && run.current
         ? h("div", { className: "card accent", style: { marginTop: 10 } },
             h("div", { className: "h", style: { marginBottom: 6 } },
-              h("span", { className: "label", style: { margin: 0 } }, "当前增量 · " + run.current),
+              h("span", { className: "label", style: { margin: 0 } }, "当前增量 · " + currentDisplay),
               statusPill(stOf(curInc))),
-            h("div", { style: { fontSize: 12.5, lineHeight: 1.6, wordBreak: "break-word" } }, curInc ? (curInc.goal || run.current) : run.current),
+            h("div", { style: { fontSize: 12.5, lineHeight: 1.6, wordBreak: "break-word" } }, curInc ? (curInc.goal || currentDisplay) : currentDisplay),
             curInc && curInc.verify
               ? h("div", { className: "mono faint", style: { marginTop: 4, fontSize: 11.5, wordBreak: "break-word" } }, "验收：" + curInc.verify)
               : null)
@@ -850,6 +879,7 @@ window.__ModuleLoader__.load({
         head,
         stageBar,
         taskStrip,
+        warningsCard,
         body);
     }
 
@@ -1113,8 +1143,9 @@ window.__ModuleLoader__.load({
                   h("span", { className: "dot", style: { background: g.dot, flex: "none" } }),
                   h("span", { style: { fontSize: 12.5, fontWeight: 600, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, r.task),
                   h("span", { style: { flex: "none" } }, runPill(r.status)),
+                  r.warningCount ? h("span", { className: "pill p-warn", style: { flex: "none" }, title: "告警 " + r.warningCount + " 条" }, "⚠ " + r.warningCount) : null,
                   h("button", { className: "btn g", style: { padding: "2px 8px", fontSize: 12, flex: "none" }, onClick: function (e) { e.stopPropagation(); deleteRun(r.runId); } }, "删除")),
-                h("div", { className: "mono faint", style: { fontSize: 12 } }, (r.type || "code") + " · " + (r.planCount || 0) + " 增量 · " + (r.stepCount || 0) + " 步" + (r.current ? " · 当前 " + r.current : "") + " · " + fmtTime(r.createdAt)));
+                h("div", { className: "mono faint", style: { fontSize: 12 } }, (r.type || "code") + " · " + (r.planCount || 0) + " 增量 · " + (r.stepCount || 0) + " 步" + ((r.currentDisplay || r.current) ? " · 当前 " + (r.currentDisplay || r.current) : "") + " · " + fmtTime(r.createdAt)));
             }));
         });
         return h("div", { className: cls, style: pad },
@@ -1185,7 +1216,7 @@ window.__ModuleLoader__.load({
                   h("span", { style: { fontSize: 12, fontWeight: 600, flex: "none" } }, "正在执行"),
                   h("span", { className: "mono faint", style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, liveRun.runId)),
                 h("div", { style: { fontSize: 12.5, fontWeight: 600, lineHeight: 1.5 } }, liveRun.task),
-                liveRun.current ? h("div", { className: "mono info", style: { marginTop: 6, fontSize: 12 } }, "当前增量 · " + liveRun.current) : null,
+                liveRun.current ? h("div", { className: "mono info", style: { marginTop: 6, fontSize: 12 } }, "当前增量 · " + displayLeafId(liveRun, liveRun.current)) : null,
                 h("button", { className: "btn g", style: { width: "100%", marginTop: 10 }, onClick: function () { selectRun(liveRun.runId); } }, "查看进度 →"))
             : null,
           h("div", { style: { display: "flex", gap: 10, marginTop: 12 } },

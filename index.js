@@ -269,6 +269,33 @@ function settleAfterBudget(node) {
   node.status = rollup(node);
 }
 
+// 规划期超叶子估算上限的叶子：本轮跳过不执行；resume 是新一轮预算，清除标记后重试。
+function clearOverCap(node) {
+  if (!node) return;
+  if (node.overCap) node.overCap = false;
+  (node.children || []).forEach(clearOverCap);
+}
+
+function overCapPendingLeaves(root) {
+  return flattenLeaves(root).filter(function (leaf) {
+    return leaf.overCap && leaf.status === "pending";
+  });
+}
+
+// 面板/列表展示用：把当前叶子的展示 id（面板视图里的 <id>-A1）反查出来。
+function displayCurrentId(run) {
+  var current = run && run.current;
+  if (!current) return null;
+  var phases = (run && run.phases) || [];
+  for (var i = 0; i < phases.length; i++) {
+    var items = phases[i].increments || [];
+    for (var j = 0; j < items.length; j++) {
+      if (items[j].nodeId === current) return items[j].id;
+    }
+  }
+  return current;
+}
+
 export function apply(ctx) {
   // 只在冷启动时从磁盘加载并标记中断：热重载时 store 已存在，
   // 不能把还在跑的 run 误标成 interrupted。
@@ -361,8 +388,10 @@ export function apply(ctx) {
                 createdAt: x.createdAt,
                 updatedAt: x.updatedAt || null,
                 current: x.current || null,
+                currentDisplay: displayCurrentId(x),
                 planCount: (x.plan || []).length,
                 stepCount: (x.steps || []).length,
+                warningCount: (x.warnings || []).length,
               };
             });
           json(res, 200, { runs: list });
@@ -647,6 +676,7 @@ export function apply(ctx) {
                 "【目标】" + node.goal,
                 "【节点验收】" + (node.verify || "（未给出）"),
                 "【当前深度】" + depth + " / " + info.maxDepth + "；规划调用 " + info.planCalls + " / " + info.planBudget,
+                "【叶子估算上限】本任务叶子估算上限 " + info.maxLeaves + "；到上限停止拆，剩余保留 pending（本轮不执行，resume 再跑）。",
                 "",
                 "【拆解规则】",
                 "1. 只输出一个 JSON 对象；不要解释、不要 Markdown 代码围栏。",
@@ -735,8 +765,10 @@ export function apply(ctx) {
           syncPlanState(state);
           saveRuns();
         } else {
-          // 续跑：规范化（兼容迁移）后按节点状态跳过已完成子树
+          // 续跑：规范化（兼容迁移）后按节点状态跳过已完成子树。
+          // 新一次 run 有新的执行预算，清掉上一轮的 overCap，让超限叶子重新参与执行。
           state.tree = normalizeNode(state.tree);
+          clearOverCap(state.tree);
           state.planningComplete = true;
           syncPlanState(state);
         }
@@ -828,6 +860,8 @@ export function apply(ctx) {
           if (!node) return false;
           if (node.status === "done") return true;
           if (node.leaf) {
+            // 规划期超叶子估算上限的叶子本轮不执行；resume 清掉 overCap 后再跑。
+            if (node.overCap && node.status === "pending") return false;
             state.current = node.id;
             var ok = await runIncrement(node);
             syncPlanState(state);
@@ -869,6 +903,21 @@ export function apply(ctx) {
           });
         }
         syncPlanState(state);
+        var skippedOverCap = overCapPendingLeaves(state.tree);
+        if (skippedOverCap.length) {
+          addWarning(
+            state,
+            "leaf-cap-skipped",
+            "本轮执行跳过 " + skippedOverCap.length + " 个超过叶子估算上限的叶子；它们保持 pending，resume 会重新给预算再执行",
+            { skippedLeaves: skippedOverCap.map(function (leaf) { return leaf.id; }) }
+          );
+          state.steps.push({
+            agent: "planner",
+            label: "跳过超限叶子",
+            status: "done",
+            detail: skippedOverCap.length + " 个叶子（" + skippedOverCap.map(function (leaf) { return leaf.id; }).join("、") + "）保持 pending，resume 后执行",
+          });
+        }
         state.current = null;
         state.phase = "done";
         state.status = state.tree.status === "done" ? "done" : "partial";
@@ -912,7 +961,7 @@ export function apply(ctx) {
           "执行闭环：叶子按数组顺序串行 → executor 实现 → verifier 独立验证（code 跑测试/doc 查结构/research 查来源/data 校验格式/design 查视觉/manual 尽力判定）→ 失败 reflector 反思并修复重试（最多 3 次）。失败分支不阻塞兄弟分支；子节点状态上卷到父节点（全 done → done，部分完成 → partial，全失败 → fail）。",
           "状态口径：节点有 done / partial / fail / pending；run 级只有 done / partial（全失败或预算耗尽也是 partial），不会把整轮 run 标成 fail；预算耗尽时剩余叶子保留为 pending 并记 warning。",
           "上下文最小化：planner 每次只看整体任务 + 当前节点；executor/verifier 只看叶子目标与验收，不传整棵计划树。",
-          "预算：总子代理调用 90 次，最大深度 5 层；规划最多用 40%（36 次），并据剩余预算估算叶子上限约 27 个。到限时把当前节点当作叶子继续执行，不丢内容；planner 给多少子项就收多少，不截断（>8 个或叶子超估算上限都会记 warning，多出的叶子标 pending）。",
+          "预算：总子代理调用 90 次，最大深度 5 层；规划最多用 40%（36 次），并据剩余预算估算叶子上限约 27 个。到限时把当前节点当作叶子继续规划，不丢内容；planner 给多少子项就收多少，不截断（>8 个或叶子超估算上限都会记 warning）。超过叶子上限的叶子标 overCap/ pending，本轮不执行，run 结束为 partial；resume 会重置预算、清除 overCap 后继续执行它们。",
           "支持 cwd 指定子代理工作目录（用于改造外部项目）；支持 resume 传已有 runId 续跑，跳过已完成子树，旧格式 run 会自动迁移后继续。",
           "何时用：任务复杂、可递归拆解、需要客观验收（跑测试、查产出）。何时不用：一句话能答完的、纯聊天、不需要验证的。",
         ].join("\n"),

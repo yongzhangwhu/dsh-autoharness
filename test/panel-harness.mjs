@@ -161,12 +161,89 @@ RUNS.push({
   stepCount: 3,
 });
 
+const treeLiveRoot = {
+  id: "root",
+  children: [
+    {
+      id: "P1",
+      title: "进行中叶子阶段",
+      goal: "实现中叶子",
+      verify: "检查中叶子",
+      leaf: true,
+      status: "running",
+      children: [],
+      increments: [],
+      deps: [],
+    },
+  ],
+};
+const treeLiveRun = {
+  runId: "run-tree-live-1",
+  task: "递归树进行中任务",
+  type: "code",
+  acceptance: "检查中叶子",
+  status: "executing",
+  phase: "executing",
+  current: "P1",
+  createdAt: 1795938900000,
+  plan: [{ id: "P1", goal: "实现中叶子", verify: "检查中叶子", status: "running" }],
+  phases: panelPhasesFromTree(treeLiveRoot),
+  steps: [
+    { agent: "planner", label: "拆解 root", status: "done", detail: "1 个子节点" },
+    { agent: "executor", label: "执行 P1", status: "running", detail: "正在实现唯一叶子" },
+    { agent: "verifier", label: "验证 P1", status: "done", detail: "VERDICT: PASS" },
+  ],
+  warnings: [
+    { kind: "leaf-cap", message: "叶子超限：1 个叶子保持 pending" },
+    { kind: "leaf-cap-skipped", message: "本轮执行跳过超限叶子" },
+  ],
+  tree: treeLiveRoot,
+};
+const runningRun = {
+  runId: "run-running-1",
+  task: "状态别名测试任务",
+  type: "code",
+  acceptance: "",
+  status: "running",
+  phase: "executing",
+  createdAt: 1795938800000,
+  plan: [],
+  phases: [],
+  steps: [],
+};
+
+RUNS.push({
+  runId: treeLiveRun.runId,
+  task: treeLiveRun.task,
+  type: treeLiveRun.type,
+  status: treeLiveRun.status,
+  phase: treeLiveRun.phase,
+  createdAt: treeLiveRun.createdAt,
+  current: treeLiveRun.current,
+  currentDisplay: "P1-A1",
+  planCount: 1,
+  stepCount: 3,
+  warningCount: treeLiveRun.warnings.length,
+});
+RUNS.push({
+  runId: runningRun.runId,
+  task: runningRun.task,
+  type: runningRun.type,
+  status: runningRun.status,
+  phase: runningRun.phase,
+  createdAt: runningRun.createdAt,
+  planCount: 0,
+  stepCount: 0,
+});
+
 let stateMap = new Map([
   [liveRun.runId, liveRun],
   [doneRun.runId, doneRun],
   [errorRun.runId, errorRun],
   [interruptedRun.runId, interruptedRun],
   [treeRun.runId, treeRun],
+  [treeLiveRun.runId, treeLiveRun],
+  [runningRun.runId, runningRun],
 ]);
 
 // AH_RUNS=<autoharness-runs.json> 时改用真实历史数据跑一遍（覆盖老格式：没有 phases 的 run）
@@ -405,6 +482,7 @@ async function main() {
     let t = textOf(tree);
     check("点已完成任务后能看到它的信息", t.indexOf("double(n)") >= 0 && t.indexOf("交付结果") >= 0,
       t.slice(0, 200).replace(/\s+/g, " "));
+    check("旧 run 没有 warnings 时不显示告警卡", t.indexOf("告警 ·") < 0, t.slice(0, 120).replace(/\s+/g, " "));
     // 五步页可以切换：计划 → 流程图，执行 → 轨迹
     const planTab = buttonByText("计划");
     if (planTab) { planTab.props.onClick(); await settle(); }
@@ -460,6 +538,13 @@ async function main() {
     await settle();
     const listAgain = textOf(tree);
     check("从详情返回后停在任务列表（不是新建任务表单）", listAgain.indexOf("任务管理") >= 0 && listAgain.indexOf("用一句话描述你想要什么") < 0, listAgain.slice(0, 100).replace(/\s+/g, " "));
+    const runningCard = cardByText("状态别名测试任务");
+    const runningText = runningCard ? textOf(runningCard) : "";
+    check("runStatusMeta: running 显示为运行中", !!runningCard && runningText.indexOf("运行中") >= 0 && runningText.indexOf("running") < 0, runningText.replace(/\s+/g, " ").slice(0, 120));
+    const liveTreeCard = cardByText("递归树进行中任务");
+    const liveTreeText = liveTreeCard ? textOf(liveTreeCard) : "";
+    check("列表卡用展示 current（P1-A1）", liveTreeText.indexOf("当前 P1-A1") >= 0, liveTreeText.replace(/\s+/g, " ").slice(0, 160));
+    check("列表卡显示 warnings 角标", liveTreeText.indexOf("⚠ 2") >= 0, liveTreeText.replace(/\s+/g, " ").slice(0, 160));
     const errCard = cardByText("技术选型笔记");
     check("失败任务卡可点击", !!errCard);
     if (errCard) {
@@ -486,10 +571,44 @@ async function main() {
       .map((c) => textOf(c).trim());
     const p1Rows = idRows.filter((x) => x === "P1");
     const p1aRows = idRows.filter((x) => x === "P1-A1");
+    check("树形 state: 行序为 需求,P1,P1-A1", idRows.join(",") === "需求,P1,P1-A1", "ids=" + idRows.join(","));
     check("树形 state: 叶子阶段只渲染一行 P1", p1Rows.length === 1, "ids=" + idRows.join(","));
     check("树形 state: 叶子增量用独立 id", p1aRows.length === 1, "ids=" + idRows.join(","));
     const tt = textOf(tree);
     check("树形 state: 叶子 goal/verify 可见", tt.indexOf("实现唯一叶子") >= 0 && tt.indexOf("检查唯一叶子") >= 0, tt.slice(0, 180).replace(/\s+/g, " "));
+
+    // live 树 run：焦点落到展示 id P1-A1；点导图节点后链路用 nodeId 找回 P1 的步骤
+    let backLiveTree = buttonByText("任务") || buttonByText("← 任务列表");
+    if (backLiveTree) { backLiveTree.props.onClick(); await settle(); }
+    const liveTreeCard2 = cardByText("递归树进行中任务");
+    check("live 树任务卡可点击", !!liveTreeCard2);
+    if (liveTreeCard2) {
+      liveTreeCard2.props.onClick();
+      await settle();
+      let lt = textOf(tree);
+      check("详情当前增量用展示 id", lt.indexOf("当前增量 · P1-A1") >= 0, lt.slice(0, 200).replace(/\s+/g, " "));
+      check("详情展示 warnings 条数", lt.indexOf("告警 · 2 条") >= 0, lt.slice(0, 220).replace(/\s+/g, " "));
+      check("详情展示 warnings 内容", lt.indexOf("叶子超限") >= 0 && lt.indexOf("本轮执行跳过超限叶子") >= 0);
+      const livePlanTab = buttonByText("计划");
+      if (livePlanTab) { livePlanTab.props.onClick(); await settle(); }
+      const selectedRows = findAll(tree, (n) => n.props && String(n.props.className || "").indexOf("trow") >= 0 && String(n.props.className || "").indexOf("sel") >= 0);
+      const selectedId = selectedRows.length
+        ? (findAll(selectedRows[0], (c) => c.props && c.props.className === "tid")[0])
+        : null;
+      check("live 树焦点落到展示 id P1-A1", !!selectedId && textOf(selectedId).trim() === "P1-A1",
+        selectedId ? textOf(selectedId).trim() : "没有选中行");
+      const expandBtn = buttonByText("展开导图");
+      if (expandBtn) { expandBtn.props.onClick(); await settle(); }
+      const mapNodes = findAll(tree, (n) => n.type === "g" && n.props && typeof n.props.onClick === "function" && textOf(n).indexOf("P1-A1") >= 0);
+      check("导图里有叶子节点 P1-A1", mapNodes.length > 0, "nodes=" + mapNodes.length);
+      if (mapNodes.length) {
+        mapNodes[0].props.onClick();
+        await settle();
+      }
+      lt = textOf(tree);
+      check("点导图节点后链路含执行/验证", lt.indexOf("执行链路") >= 0 && lt.indexOf("执行 P1") >= 0 && lt.indexOf("验证 P1") >= 0,
+        lt.slice(-400).replace(/\s+/g, " "));
+    }
   }
 
   const failed = results.filter((r) => !r.ok);

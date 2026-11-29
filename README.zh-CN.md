@@ -120,8 +120,8 @@ run status    = done | partial（run 级不会标 fail）
 
 - 循环在宿主代码里（`index.js`），不靠模型自由发挥，是确定性的。
 - 每个角色都是**全新子代理**（`startActivation` + `delivery: "caller"`），上一轮的上下文不会污染下一轮。
-- 规划与执行共享 90 次子代理调用预算：规划最多 36 次（40%），最大深度 5，叶子估算上限 `(90 - 36) / 2 = 27`。执行阶段预算耗尽时，剩余叶子保留为 `pending`，run 以 `partial` 结束并记 warning，而不是整轮报错。
-- planner 给多少子项就收多少：6 个就是 6 个；超过 8 个或叶子超上限只记 warning，多出的叶子保留 `pending`，不静默丢弃。
+- 规划与执行共享 90 次子代理调用预算：规划最多 36 次（40%），最大深度 5，叶子估算上限 `(90 - 36) / 2 = 27`。超过上限的叶子标 `overCap` 并保持 `pending`，**本轮不执行**，run 以 `partial` 结束并记 warning；`resume` 会使用新预算、清除 `overCap` 后执行它们。若执行阶段仍然耗尽预算，剩余叶子保留 `pending`，run 以 `partial` 结束并记 `execution-budget` warning，而不是整轮报错。
+- planner 给多少子项就收多少：6 个就是 6 个；超过 8 个或叶子超上限只记 warning，多出的叶子带 `overCap` 保留 `pending`，不静默丢弃。
 - 关键步骤都会写盘（包括每次 split），这也是 `resume` 能工作的原因；带 `phases[].increments` 的旧 run 会在续跑时迁移成叶子 children。
 
 数据模型、状态机与验证策略见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
@@ -144,7 +144,7 @@ npm run preview   # 把详情页渲染到 test/out/run-detail.html
 | 测试 | 覆盖 |
 |---|---|
 | `test/plan-tree.mjs` | 纯计划树逻辑 + 脚本化假 planner：解析别名/围栏/数组、叶子/拆分判定、深度/预算/叶子上限停止、不截断、id 唯一、状态上卷、旧格式迁移、面板视图不重复叶子 id |
-| `test/integration-recursive.mjs` | 假 subagents 驱动真实 `autoharness_run`：递归拆解 → 叶子串行执行、兄弟失败不阻塞、rollup → run 状态、执行预算耗尽保留 pending、续跑跳过 done、旧格式迁移、`syncPlanState` 面板派生 |
+| `test/integration-recursive.mjs` | 假 subagents 驱动真实 `autoharness_run`：递归拆解 → 叶子串行执行、兄弟失败不阻塞、rollup → run 状态、超限叶子本轮跳过且 resume 后完成、执行预算耗尽保留 pending、续跑跳过 done、旧格式迁移、半棵树重规划、`syncPlanState` 面板派生 |
 | `test/panel-harness.mjs` | 用最小 React 桩件 + 假 `fetch` 驱动面板：任务列表、完成/进行中/失败/中断/树形 state 详情、叶子不重复渲染、轮询不覆盖已选任务、返回导航 |
 | `test/host-routes.mjs` | 宿主路由：注册、列表/详情、404、启动时中断标记、其它数据不被改动（在临时 HOME 副本里跑） |
 | `test/verdict.mjs` | `judgeVerdict` 回归（VERDICT 行、MAIN_EXIT、负向测试） |
