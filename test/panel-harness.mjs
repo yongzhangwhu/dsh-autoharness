@@ -396,7 +396,7 @@ async function main() {
     liveCard.props.onClick();
     await settle();
     let t = textOf(tree);
-    check("点进行中任务后能看到它的信息", t.indexOf("产品设计 v2") >= 0 && t.indexOf("计划与进度") >= 0 && t.indexOf("执行轨迹") >= 0, t.slice(0, 200).replace(/\s+/g, " "));
+    check("点进行中任务后能看到它的信息", t.indexOf("产品设计 v2") >= 0 && t.indexOf("当前增量") >= 0 && t.indexOf("执行轨迹") >= 0, t.slice(0, 200).replace(/\s+/g, " "));
     check("进行中任务显示当前增量", t.indexOf("P1-A2") >= 0 && t.indexOf("补齐缺口") >= 0, t.slice(0, 300).replace(/\s+/g, " "));
     intervals.forEach((cb) => cb());
     await settle();

@@ -753,11 +753,27 @@ window.__ModuleLoader__.load({
         h("div", { className: "card muted", style: { marginTop: 10, fontSize: 12, lineHeight: 1.7 } },
           "这一步对应新建任务里的「AI 优化需求」。真实 run 没有单独的优化调用：平台按任务类型把需求整理成验收契约，再交给 planner 拆解。"));
 
-      // ③ 计划
-      var planStep = h("div", null, mindMap, flowCard, stats, tips);
+      // ③ 计划：只看结构（阶段 / 增量 / 验收），不混入执行统计和轨迹
+      var planNote = h("div", { className: "card muted", style: { marginTop: 10, fontSize: 12, lineHeight: 1.7 } },
+        "计划来自 planner：共 " + (phases.length || (plan.length ? 1 : 0)) + " 个阶段、" + totalIncs + " 个增量，每个增量有独立验收。执行时会按增量逐个推进；点上方节点看该增量的目标和验收。");
+      var planStep = h("div", null, mindMap, flowCard, planNote);
 
-      // ④ 执行
-      var execStep = h("div", null, mindMap, flowCard, stats, stepsCard);
+      // ④ 执行：当前增量 + 进度统计 + 执行轨迹（不再重复整棵计划树）
+      var curInc = null;
+      counted.forEach(function (x) { if (x.id === run.current) curInc = x; });
+      var currentCard = live && run.current
+        ? h("div", { className: "card accent", style: { marginTop: 10 } },
+            h("div", { className: "h", style: { marginBottom: 6 } },
+              h("span", { className: "label", style: { margin: 0 } }, "当前增量 · " + run.current),
+              statusPill(stOf(curInc))),
+            h("div", { style: { fontSize: 12.5, lineHeight: 1.6, wordBreak: "break-word" } }, curInc ? (curInc.goal || run.current) : run.current),
+            curInc && curInc.verify
+              ? h("div", { className: "mono faint", style: { marginTop: 4, fontSize: 11.5, wordBreak: "break-word" } }, "验收：" + curInc.verify)
+              : null)
+        : (!live
+            ? h("div", { className: "card muted", style: { marginTop: 10, fontSize: 12 } }, "这次运行已经结束，下面保留完整执行轨迹。")
+            : null);
+      var execStep = h("div", null, mindMap, currentCard, stats, stepsCard, tips);
 
       // ⑤ 交付
       var planReview = h("div", { className: "card", style: { marginTop: 10 } },
