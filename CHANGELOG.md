@@ -34,6 +34,24 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Loading and empty placeholders for the task list and home, and a failed-load
   message with a retry button on the task list, instead of a misleading
   "no tasks" message while the request is still in flight.
+- **Pause / resume.** `POST /autoharness/api/pause` and
+  `POST /autoharness/api/resume` take `{ runId }` (`405` wrong method, `400`
+  missing `runId`, `404` unknown run; resume returns `409` without an active
+  agent) and are registered through `ctx.effect` so a hot reload can replace
+  them. The run loop checks `pauseRequested` at leaf boundaries (start of
+  `runIncrement`, around every child in `executeNode`), throws `AH_PAUSED`, and
+  settles the run as `paused` — unfinished nodes go back to `pending`, `done` /
+  `fail` are kept, `current` is cleared, and a `暂停` step is recorded. It is not
+  an error, and `resume` continues from the remaining leaves without
+  re-planning.
+- **Pause / resume controls in the panel.** Live runs get a `暂停` button; runs
+  that are `paused` / `error` / `partial` / `interrupted` and still have a
+  non-`done` leaf get a `继续` button. Both are real buttons with `aria-label`,
+  post to the host routes, show `已请求暂停，当前叶子完成后停止` /
+  `已交给会话 agent，等待开始…`, and never retry automatically. `paused` joins
+  `runStatusMeta` (`已暂停`), gets its own task-list group, and stops `/state`
+  polling; after a resume request polling stays on for up to 60 s while the run
+  is still `paused` so the panel picks up the new state.
 
 ### Changed
 

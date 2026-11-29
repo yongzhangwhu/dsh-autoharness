@@ -48,9 +48,12 @@ const ctx = {
   },
   tools: { register: (def) => tools.push(def) },
   on(name, cb) { (handlers[name] = handlers[name] || []).push(cb); },
+  effect(fn) { return fn(); },
 };
 
 mod.apply(ctx);
+
+const sharedStore = globalThis.__dsh_autoharness_store__;
 
 const results = [];
 function check(name, ok, detail) {
@@ -92,7 +95,7 @@ function post(routePath, payload) {
 const list = JSON.parse((await call("/autoharness/api/v1/runs", "/autoharness/api/v1/runs")).body);
 const afterRuns = JSON.parse(fs.readFileSync(copyFile, "utf8"));
 
-check("注册了 6 条 web 路由", routes.size === 6, [...routes.keys()].join(", "));
+check("注册了 8 条 web 路由", routes.size === 8, [...routes.keys()].join(", "));
 check("autoharness_run 默认超时 8 小时", tools.some((t) => t.name === "autoharness_run" && t.timeoutMs === 28800000), String((tools.find((t) => t.name === "autoharness_run") || {}).timeoutMs));
 check("超时可被 config 覆盖", mod.resolveToolTimeoutMs({ toolTimeoutMs: 7200000 }, {}) === 7200000);
 check("超时可被环境变量覆盖", mod.resolveToolTimeoutMs({}, { AH_TOOL_TIMEOUT_MS: "3600000", AH_CONFIG_FILE: path.join(tempHome, "none.json") }) === 3600000);
@@ -141,6 +144,79 @@ check("指定 run 能取到完整状态", detail.runId === doneId && Array.isArr
 
 const missing = await call("/autoharness/api/state", "/autoharness/api/state?run=run-not-exist");
 check("不存在的 run 返回 404 且不带 runId", missing.status === 404 && !JSON.parse(missing.body).runId);
+
+// ---------- 暂停 / 继续 ----------
+function readRunsFile() {
+  return JSON.parse(fs.readFileSync(copyFile, "utf8"));
+}
+
+check("注册了 pause / resume 路由", routes.has("/autoharness/api/pause") && routes.has("/autoharness/api/resume"));
+
+const pauseGet = await call("/autoharness/api/pause", "/autoharness/api/pause");
+check("pause 只接受 POST", pauseGet.status === 405, pauseGet.body);
+const pauseNoId = await post("/autoharness/api/pause", {});
+check("pause 缺 runId 返回 400", pauseNoId.status === 400, pauseNoId.body);
+const pauseMissing = await post("/autoharness/api/pause", { runId: "run-not-exist" });
+check("pause 不存在的 run 返回 404", pauseMissing.status === 404, pauseMissing.body);
+
+// 有活动循环的 run：只置位，等执行循环在叶子边界停下。
+const activeRun = {
+  runId: "run-test-active",
+  task: "活动循环任务",
+  type: "code",
+  status: "executing",
+  phase: "executing",
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+  current: "P1-A1",
+  plan: [{ id: "P1-A1", goal: "叶子", verify: "检查", status: "running" }],
+  phases: [],
+  steps: [],
+};
+sharedStore.runs.set(activeRun.runId, activeRun);
+const pauseActive = await post("/autoharness/api/pause", { runId: activeRun.runId });
+const pauseActiveBody = JSON.parse(pauseActive.body);
+check("pause 活动 run 只置位、不立即暂停",
+  pauseActive.status === 200 && pauseActiveBody.paused === true && pauseActiveBody.immediate === false &&
+    activeRun.status === "executing" && activeRun.pauseRequested === true,
+  pauseActive.body + " status=" + activeRun.status);
+check("pause 置位带时间戳并已落盘",
+  typeof activeRun.pauseRequestedAt === "number" &&
+    (readRunsFile().find((r) => r.runId === activeRun.runId) || {}).pauseRequested === true);
+
+// 没有活动循环的 run（done）：直接进入 paused，current 清空。
+const pauseDone = await post("/autoharness/api/pause", { runId: "run-demo-done" });
+const pauseDoneBody = JSON.parse(pauseDone.body);
+const pausedDone = readRunsFile().find((r) => r.runId === "run-demo-done");
+check("pause 无活动循环的 run 立即进入 paused",
+  pauseDone.status === 200 && pauseDoneBody.immediate === true && !!pausedDone &&
+    pausedDone.status === "paused" && pausedDone.phase === "paused" && pausedDone.current === null,
+  pauseDone.body);
+
+const resumeGet = await call("/autoharness/api/resume", "/autoharness/api/resume");
+check("resume 只接受 POST", resumeGet.status === 405, resumeGet.body);
+const resumeNoId = await post("/autoharness/api/resume", {});
+check("resume 缺 runId 返回 400", resumeNoId.status === 400, resumeNoId.body);
+const resumeMissing = await post("/autoharness/api/resume", { runId: "run-not-exist" });
+check("resume 不存在的 run 返回 404", resumeMissing.status === 404, resumeMissing.body);
+
+// 没有活跃 agent → 409。先 dispose 前面造的 fake agent，再恢复。
+(handlers["agent/disposed"] || []).forEach((cb) => cb({ agent: fakeAgent }));
+const resumeNoAgent = await post("/autoharness/api/resume", { runId: "run-demo-done" });
+check("resume 没有活跃 agent 时返回 409", resumeNoAgent.status === 409, resumeNoAgent.body);
+
+(handlers["agent/created"] || []).forEach((cb) => cb({ agent: fakeAgent }));
+const resumed = await post("/autoharness/api/resume", { runId: "run-demo-done" });
+const resumedBody = JSON.parse(resumed.body);
+const resumeMsg =
+  '请用 AutoHarness 续跑任务 runId：run-demo-done。直接调用 autoharness_run 工具并传 resume="run-demo-done"，从中断处继续，不要先追问。';
+check("resume 注入用户消息并返回 submitted/agentId",
+  resumed.status === 200 && resumedBody.submitted === true && resumedBody.runId === "run-demo-done" &&
+    resumedBody.agentId === "session-1" && !!injected && injected.role === "user" &&
+    injected.content[0].text === resumeMsg,
+  resumed.body + " msg=" + (injected ? injected.content[0].text.slice(0, 80) : "没有注入"));
+check("resume 清掉 pauseRequested",
+  (readRunsFile().find((r) => r.runId === "run-demo-done") || {}).pauseRequested === false);
 
 // 其余 run 的内容不应被启动流程改动（除了要被标 interrupted 的那条）
 const keep = afterRuns.filter((r) => r.status !== "interrupted").map((r) => r.runId).sort().join(",");

@@ -613,7 +613,7 @@ function response(data) {
 
 function fakeFetch(url, opts) {
   const u = String(url);
-  fetched.push({ url: u, method: (opts && opts.method) || "GET" });
+  fetched.push({ url: u, method: (opts && opts.method) || "GET", body: opts && opts.body });
   if (scenarioMode) return scenarioFetch(u, opts);
   if (u === "/autoharness/api/v1/runs") return response({ runs: RUNS });
   if (u === "/autoharness/api/state") {
@@ -850,7 +850,8 @@ function p5Run(over) {
     createdAt: Date.now(),
     current: null,
   }, over);
-  const leafStatus = spec.status === "executing" ? "running" : "done";
+  const leafStatus = spec.leafStatus ||
+    (spec.status === "executing" ? "running" : (spec.status === "paused" ? "pending" : "done"));
   const root = {
     id: "root",
     children: [{
@@ -871,7 +872,7 @@ function p5Run(over) {
     type: "code",
     acceptance: "node test/panel-harness.mjs 退出码 0",
     status: spec.status,
-    phase: spec.status === "executing" ? "executing" : "done",
+    phase: spec.status === "executing" ? "executing" : (spec.status === "paused" ? "paused" : (spec.status === "error" ? "executing" : "done")),
     createdAt: spec.createdAt,
     updatedAt: spec.createdAt,
     current: spec.current,
@@ -1231,6 +1232,125 @@ async function p7ResumeChecks() {
   }
 }
 
+// ---------- P9：暂停 / 继续按钮与宿主路由 ----------
+function pauseButtonOf() {
+  return findAll(tree, (n) => n.type === "button" && textOf(n).trim() === "暂停")[0] || null;
+}
+function resumeButtonOf() {
+  return findAll(tree, (n) => n.type === "button" && textOf(n).trim() === "继续")[0] || null;
+}
+function controlRequests(url) {
+  return fetched.filter((f) => f.url === url && f.method === "POST");
+}
+
+async function p9PauseResumeChecks() {
+  // 1) running：详情显示「暂停」，点击 POST /pause 并给出「当前叶子完成后停止」提示。
+  const liveFx = p5Run({ runId: "run-p9-live", task: "P9 运行中任务", status: "executing", current: "P5-A1" });
+  resetPanel({
+    runs: [liveFx.summary],
+    state: new Map([[liveFx.run.runId, liveFx.run]]),
+    route: (u) => (u === "/autoharness/api/pause"
+      ? response({ paused: true, runId: liveFx.run.runId, immediate: false })
+      : undefined),
+  });
+  await settle();
+  const openedLive = await openRunDetail(liveFx.run.task);
+  check("P9 running：能打开详情", openedLive, textOf(tree).replace(/\s+/g, " ").slice(0, 180));
+  let pt = textOf(tree);
+  check("P9 running：详情显示「暂停」按钮", !!pauseButtonOf(), pt.replace(/\s+/g, " ").slice(0, 180));
+  check("P9 running：暂停按钮带 aria-label", !!pauseButtonOf() &&
+    String(pauseButtonOf().props["aria-label"] || "").indexOf("暂停") >= 0,
+    pauseButtonOf() ? String(pauseButtonOf().props["aria-label"]) : "没有按钮");
+  check("P9 running：不显示「继续」按钮", !resumeButtonOf(), pt.replace(/\s+/g, " ").slice(0, 160));
+
+  await clickButton("暂停");
+  let reqs = controlRequests("/autoharness/api/pause");
+  let reqBody = null;
+  try { reqBody = reqs[0] ? JSON.parse(reqs[0].body) : null; } catch (e) { reqBody = null; }
+  check("P9 暂停：点击后 POST /autoharness/api/pause 且带 runId",
+    reqs.length === 1 && !!reqBody && reqBody.runId === liveFx.run.runId,
+    "reqs=" + JSON.stringify(fetched.filter((f) => f.url.indexOf("pause") >= 0)));
+  check("P9 暂停：成功提示「已请求暂停，当前叶子完成后停止」",
+    textOf(tree).indexOf("已请求暂停，当前叶子完成后停止") >= 0,
+    textOf(tree).replace(/\s+/g, " ").slice(-260));
+  await settle();
+  check("P9 暂停：不自动重试（只发一次）", controlRequests("/autoharness/api/pause").length === 1,
+    "count=" + controlRequests("/autoharness/api/pause").length);
+
+  // 2) paused：显示「已暂停」+ 「继续」；暂停态不再轮询 /state。
+  const pausedFx = p5Run({ runId: "run-p9-paused", task: "P9 已暂停任务", status: "paused" });
+  resetPanel({
+    runs: [pausedFx.summary],
+    state: new Map([[pausedFx.run.runId, pausedFx.run]]),
+    route: (u) => (u === "/autoharness/api/resume"
+      ? response({ submitted: true, runId: pausedFx.run.runId, agentId: "session-1" })
+      : undefined),
+  });
+  await settle();
+  const openedPaused = await openRunDetail(pausedFx.run.task);
+  check("P9 paused：能打开详情", openedPaused, textOf(tree).replace(/\s+/g, " ").slice(0, 180));
+  pt = textOf(tree);
+  check("P9 paused：状态显示「已暂停」", pt.indexOf("已暂停") >= 0, pt.replace(/\s+/g, " ").slice(0, 180));
+  check("P9 paused：详情显示「继续」按钮", !!resumeButtonOf(), pt.replace(/\s+/g, " ").slice(0, 180));
+  check("P9 paused：继续按钮带 aria-label", !!resumeButtonOf() &&
+    String(resumeButtonOf().props["aria-label"] || "").indexOf("继续") >= 0,
+    resumeButtonOf() ? String(resumeButtonOf().props["aria-label"]) : "没有按钮");
+  check("P9 paused：不显示「暂停」按钮", !pauseButtonOf(), pt.replace(/\s+/g, " ").slice(0, 160));
+
+  // 暂停态不是 live：选中后第一次 /state 后轮询就停下；触发定时器不再发 /state。
+  const pollsBefore = statePollCount(pausedFx.run.runId);
+  fireLiveTimers();
+  await settle();
+  check("P9 paused：不触发 /state 轮询", statePollCount(pausedFx.run.runId) === pollsBefore,
+    "before=" + pollsBefore + " after=" + statePollCount(pausedFx.run.runId));
+  check("P9 paused：没有活跃的 /state 轮询定时器", liveTimerCount() <= 1, "liveTimers=" + liveTimerCount());
+
+  await clickButton("继续");
+  reqs = controlRequests("/autoharness/api/resume");
+  reqBody = null;
+  try { reqBody = reqs[0] ? JSON.parse(reqs[0].body) : null; } catch (e) { reqBody = null; }
+  check("P9 继续：点击后 POST /autoharness/api/resume 且带 runId",
+    reqs.length === 1 && !!reqBody && reqBody.runId === pausedFx.run.runId,
+    "reqs=" + JSON.stringify(fetched.filter((f) => f.url.indexOf("resume") >= 0)));
+  check("P9 继续：成功提示「已交给会话 agent，等待开始…」",
+    textOf(tree).indexOf("已交给会话 agent，等待开始…") >= 0,
+    textOf(tree).replace(/\s+/g, " ").slice(-260));
+  await settle();
+  check("P9 继续：不自动重试（只发一次）", controlRequests("/autoharness/api/resume").length === 1,
+    "count=" + controlRequests("/autoharness/api/resume").length);
+
+  // 3) error（还有失败叶子）：同样出现「继续」，点击 POST /resume 而不是自动重跑。
+  const errorFx = p5Run({ runId: "run-p9-error", task: "P9 失败任务", status: "error", leafStatus: "fail" });
+  resetPanel({
+    runs: [errorFx.summary],
+    state: new Map([[errorFx.run.runId, errorFx.run]]),
+    route: (u) => (u === "/autoharness/api/resume"
+      ? response({ submitted: true, runId: errorFx.run.runId, agentId: "session-1" })
+      : undefined),
+  });
+  await settle();
+  const openedError = await openRunDetail(errorFx.run.task);
+  check("P9 error：能打开详情", openedError, textOf(tree).replace(/\s+/g, " ").slice(0, 180));
+  check("P9 error：有失败叶子时显示「继续」按钮", !!resumeButtonOf(),
+    textOf(tree).replace(/\s+/g, " ").slice(0, 200));
+  check("P9 error：没有失败/未完成叶子前不会自动发 resume 请求",
+    controlRequests("/autoharness/api/resume").length === 0,
+    "count=" + controlRequests("/autoharness/api/resume").length);
+  await clickButton("继续");
+  check("P9 error：点击继续 POST /autoharness/api/resume",
+    controlRequests("/autoharness/api/resume").length === 1,
+    "count=" + controlRequests("/autoharness/api/resume").length);
+
+  // 4) done：没有可暂停 / 可继续的叶子，两个按钮都不出现。
+  const doneFx = p5Run({ runId: "run-p9-done", task: "P9 已完成任务", status: "done" });
+  resetPanel({ runs: [doneFx.summary], state: new Map([[doneFx.run.runId, doneFx.run]]) });
+  await settle();
+  const openedDone = await openRunDetail(doneFx.run.task);
+  check("P9 done：能打开详情", openedDone, textOf(tree).replace(/\s+/g, " ").slice(0, 180));
+  check("P9 done：不显示暂停 / 继续按钮", !pauseButtonOf() && !resumeButtonOf(),
+    textOf(tree).replace(/\s+/g, " ").slice(0, 180));
+}
+
 const results = [];
 function check(name, ok, detail) {
   results.push({ name, ok, detail });
@@ -1492,6 +1612,9 @@ async function main() {
   // 9) P7：fail / partial 详情必须给出失败叶子、原因摘要、带 runId 的续跑提示
   //    和可用的「复制 runId」按钮；普通 done run 不出现续跑区块。
   await p7ResumeChecks();
+
+  // 10) P9：暂停 / 继续按钮 + POST 路由，paused 不再轮询 /state。
+  await p9PauseResumeChecks();
 
   const failed = results.filter((r) => !r.ok);
   console.log("\n" + (failed.length ? failed.length + " 项失败" : "全部 " + results.length + " 项通过") + "（渲染 " + renders + " 次）");

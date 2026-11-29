@@ -254,6 +254,7 @@ window.__ModuleLoader__.load({
     function runStatusMeta(st) {
       if (st === "done") return { cls: "p-ok", label: "已完成", dot: "var(--ok)" };
       if (st === "partial") return { cls: "p-warn", label: "部分完成", dot: "var(--warn)" };
+      if (st === "paused") return { cls: "p-warn", label: "已暂停", dot: "var(--warn)" };
       if (st === "interrupted") return { cls: "p-warn", label: "已中断", dot: "var(--warn)" };
       if (st === "fail" || st === "error") return { cls: "p-fail", label: "失败", dot: "var(--fail)" };
       if (st === "running") return { cls: "p-run", label: "运行中", dot: "var(--info)", live: true };
@@ -307,7 +308,7 @@ window.__ModuleLoader__.load({
       return fmtSpan(run.createdAt, run.createdAt + ms) || "—";
     }
 
-    // run 是否还在跑：只有这三种状态值得继续 /state 轮询，其余（done / partial / fail /
+    // run 是否还在跑：只有这三种状态值得继续 /state 轮询，其余（done / partial / paused /
     // error / interrupted）都是终态，轮询应当停下。
     function isLiveStatus(st) {
       return st === "planning" || st === "executing" || st === "running";
@@ -888,6 +889,83 @@ window.__ModuleLoader__.load({
         resumeBlock);
     }
 
+    // ---- 暂停 / 继续（宿主路由 /autoharness/api/pause|resume）----
+    // live 的 run 可以暂停；paused / error / partial / interrupted 且还有非 done 叶子时可以继续。
+    function controlLeaves(run) {
+      var leaves = (run.plan || []).slice();
+      if (!leaves.length) {
+        (run.phases || []).forEach(function (p) {
+          (p.increments || []).forEach(function (x) { leaves.push(x); });
+        });
+      }
+      return leaves;
+    }
+
+    function canResumeRun(run) {
+      if (!run) return false;
+      var st = run.status;
+      if (st !== "paused" && st !== "error" && st !== "partial" && st !== "interrupted") return false;
+      var leaves = controlLeaves(run);
+      if (!leaves.length) return false;
+      var stOf = statusOfRun(run);
+      return leaves.some(function (x) { return stOf(x) !== "done"; });
+    }
+
+    // 控制卡：按钮是真 <button>，带 aria-label；反馈文案只由用户点击触发，绝不自动重试。
+    function renderRunControls(run, opts) {
+      var action = opts.action || null;
+      var mine = action && action.runId === run.runId ? action : null;
+      var busy = !!(mine && mine.busy);
+      var live = run.status === "planning" || run.status === "executing" || run.status === "running";
+      var resumable = canResumeRun(run);
+      if (!live && !resumable && !mine) return null;
+      var buttons = [];
+      if (live) {
+        buttons.push(
+          h("button", {
+            key: "pause",
+            type: "button",
+            className: "btn p",
+            "aria-label": "暂停任务 " + run.runId,
+            disabled: busy,
+            onClick: function () {
+              if (busy) return;
+              if (opts.onPause) opts.onPause(run.runId);
+            },
+          }, "暂停")
+        );
+      }
+      if (resumable) {
+        buttons.push(
+          h("button", {
+            key: "resume",
+            type: "button",
+            className: "btn p",
+            "aria-label": "继续任务 " + run.runId,
+            disabled: busy,
+            onClick: function () {
+              if (busy) return;
+              if (opts.onResume) opts.onResume(run.runId);
+            },
+          }, "继续")
+        );
+      }
+      if (!buttons.length && !mine) return null;
+      return h("div", { className: "card", style: { marginTop: 10, borderColor: "var(--border-strong)" } },
+        h("div", { className: "h", style: { marginBottom: 6 } },
+          h("span", { className: "label", style: { margin: 0 } }, resumable && !live ? "继续任务" : "任务控制"),
+          busy ? h("span", { className: "mono faint" }, "请求中…") : null),
+        buttons.length
+          ? h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } }, buttons)
+          : null,
+        mine && mine.text
+          ? h("div", { className: "mono ok", style: { marginTop: 8, fontSize: 12, lineHeight: 1.6, wordBreak: "break-word" } }, mine.text)
+          : null,
+        mine && mine.error
+          ? h("div", { className: "mono fail", style: { marginTop: 8, fontSize: 12, lineHeight: 1.6, wordBreak: "break-word" } }, mine.error)
+          : null);
+    }
+
     function renderRunDetail(run, opts) {
       var cls = opts.cls, pad = opts.pad, onBack = opts.onBack, onDelete = opts.onDelete;
       var confirmDelete = !!opts.confirmDelete;
@@ -992,6 +1070,7 @@ window.__ModuleLoader__.load({
       // 失败 / partial / error：失败叶子列表 + 原因摘要 + 手动续跑（含 runId 与复制按钮）。
       // 只展示，不自动 resume / retry。
       var failResumeCard = renderFailureResume(run, counted, stOf);
+      var controlsCard = renderRunControls(run, opts);
 
       var errorCard = run.error || run.stack
         ? h("div", { className: "card", style: { marginTop: 10, borderColor: "var(--fail)" } },
@@ -1068,7 +1147,7 @@ window.__ModuleLoader__.load({
           : h("div", { className: "mono faint", style: { fontSize: 12 } }, "还没有计划"));
 
       var deliverColor = run.status === "done" ? "var(--ok)"
-        : run.status === "partial" || live ? "var(--warn)"
+        : run.status === "partial" || run.status === "paused" || live ? "var(--warn)"
         : "var(--fail)";
 
       var deliver = h("div", null,
@@ -1102,6 +1181,7 @@ window.__ModuleLoader__.load({
         head,
         stageBar,
         taskStrip,
+        controlsCard,
         warningsCard,
         body);
     }
@@ -1162,6 +1242,11 @@ window.__ModuleLoader__.load({
       // 删除确认：先记下要删的 runId，用户点「确认删除」才真正发 delete。
       var delConfirmState = React.useState(null);
       var delConfirm = delConfirmState[0], setDelConfirm = delConfirmState[1];
+      // 暂停 / 继续：反馈与在途状态都按 runId 归属，避免切换任务时串到别的 run 上。
+      var actionState = React.useState(null);
+      var action = actionState[0], setAction = actionState[1];
+      // 继续提交后，run 会先停在 paused 等 agent 调工具；这段时间轮询不能停。
+      var resumeWaitRef = React.useRef(null);
 
       function taskValidationError() {
         var task = String(need || "").trim();
@@ -1249,6 +1334,58 @@ window.__ModuleLoader__.load({
         deleteRun(id);
       }
 
+      // 暂停 / 继续失败时的可读提示；不自动重试，由用户自己决定是否再点。
+      function controlErrorText(verb, x) {
+        var status = x && typeof x.status === "number" ? x.status : 0;
+        var serverMsg = x && x.d && x.d.error ? String(x.d.error) : "";
+        if (status === 409) return "没有活跃会话（HTTP 409）：请先在对话里发一条消息，再从面板继续。";
+        if (status === 404) return "这条任务不存在或已被删除（HTTP 404）。";
+        if (status === 400) return "请求无效（HTTP 400）：" + (serverMsg || "缺少 runId。");
+        if (status >= 500) return "服务端错误（HTTP " + status + "）：" + (serverMsg || "请稍后重试。");
+        return verb + "失败（HTTP " + (status || "?") + "）：" + (serverMsg || "未知错误。");
+      }
+
+      function postControl(path, verb, runId, successText) {
+        setAction({ kind: verb === "暂停" ? "pause" : "resume", runId: runId, busy: true, text: "", error: "" });
+        fetch(path, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ runId: runId }),
+        })
+          .then(function (r) {
+            return r.json().catch(function () { return null; }).then(function (d) {
+              return { ok: r.ok, status: r.status, d: d };
+            });
+          })
+          .then(function (x) {
+            if (!x.ok) {
+              setAction({ kind: verb === "暂停" ? "pause" : "resume", runId: runId, busy: false, text: "", error: controlErrorText(verb, x) });
+              return;
+            }
+            if (verb === "继续") {
+              // 续跑消息已交给会话 agent；等它调用工具把 run 从 paused 带出去。
+              resumeWaitRef.current = { runId: runId, at: Date.now() };
+              if (pollCtl.current) pollCtl.current.start();
+            } else if (pollCtl.current) {
+              // 暂停在下一个叶子边界生效：保持轮询，等 run 变成 paused 后自然停下。
+              pollCtl.current.start();
+            }
+            setAction({ kind: verb === "暂停" ? "pause" : "resume", runId: runId, busy: false, text: successText, error: "" });
+          })
+          .catch(function (e) {
+            var msg = "网络错误：无法连接 AutoHarness 服务（" + ((e && e.message) || e) + "）。";
+            setAction({ kind: verb === "暂停" ? "pause" : "resume", runId: runId, busy: false, text: "", error: msg });
+          });
+      }
+
+      function pauseRun(runId) {
+        postControl("/autoharness/api/pause", "暂停", runId, "已请求暂停，当前叶子完成后停止");
+      }
+      function resumeRun(runId) {
+        postControl("/autoharness/api/resume", "继续", runId, "已交给会话 agent，等待开始…");
+      }
+
       // 提交后：等这条 run 出现在 /state 轮询里，再切到它的五步页
       React.useEffect(function () {
         if (!pendingTask || !real || !real.runId) return;
@@ -1293,8 +1430,16 @@ window.__ModuleLoader__.load({
               setReal(d);
               // 提交后最多等 60s 让新 run 出现；超过就不再拦着停止轮询。
               var waitingForNewRun = !!pendingRef.current && Date.now() - pendingRef.current.at < 60000;
-              // running → 继续轮询；done / partial / fail → 清掉 timer，不再自动刷新。
-              if (!isLiveStatus(d.status) && !waitingForNewRun) stopPolling();
+              // 点了「继续」后 run 会先在 paused 等会话 agent 调工具；这 60s 内继续轮询，
+              // 状态一离开 paused（executing / done / …）就按正常生命周期处理。
+              if (resumeWaitRef.current && resumeWaitRef.current.runId === d.runId && d.status !== "paused") {
+                resumeWaitRef.current = null;
+              }
+              var waitingForResume = !!resumeWaitRef.current &&
+                resumeWaitRef.current.runId === d.runId &&
+                Date.now() - resumeWaitRef.current.at < 60000;
+              // running → 继续轮询；done / partial / paused 等 → 清掉 timer，不再自动刷新。
+              if (!isLiveStatus(d.status) && !waitingForNewRun && !waitingForResume) stopPolling();
             })
             .catch(function () {});
         }
@@ -1477,11 +1622,13 @@ window.__ModuleLoader__.load({
       if (showRuns) {
         var groups = [
           { key: "running", label: "运行中", cls: "p-run", dot: "var(--info)" },
+          { key: "paused", label: "已暂停", cls: "p-warn", dot: "var(--warn)" },
           { key: "done", label: "已完成", cls: "p-ok", dot: "var(--ok)" },
           { key: "error", label: "失败 / 中断", cls: "p-fail", dot: "var(--fail)" },
         ];
         function bucketOf(st) {
-          if (st === "planning" || st === "executing") return "running";
+          if (st === "planning" || st === "executing" || st === "running") return "running";
+          if (st === "paused") return "paused";
           if (st === "done" || st === "partial") return "done";
           return "error";
         }
@@ -1565,6 +1712,9 @@ window.__ModuleLoader__.load({
             setMapSize: setMapSize,
             mapZoom: mapZoom,
             setMapZoom: setMapZoom,
+            action: action,
+            onPause: pauseRun,
+            onResume: resumeRun,
           });
         }
         return h("div", { className: cls, style: pad },

@@ -95,6 +95,8 @@ let execCalls = [];
 let verifyCalls = [];
 let reflectCalls = [];
 let verifierPass = () => true;
+// 暂停用例：在第一次 executor 返回后触发宿主 pause 路由，验证下一个叶子不会开始。
+let onExecutorDone = null;
 
 function leafIdOf(text) {
   const m = /叶子节点[：:\s]*([A-Za-z0-9._\-]+)/.exec(text);
@@ -115,6 +117,11 @@ const subagents = {
     if (role === "executor") {
       const id = leafIdOf(text);
       execCalls.push(id);
+      if (typeof onExecutorDone === "function") {
+        const hook = onExecutorDone;
+        onExecutorDone = null;
+        await hook(id);
+      }
       return { result: Promise.resolve({ output: "完成 " + id }) };
     }
     if (role === "verifier") {
@@ -195,6 +202,23 @@ function routeGet(routePath, url) {
       end(chunk) { if (chunk) body += chunk; resolve({ status, body }); },
     };
     route.handler({ url, method: "GET", on() {} }, res);
+  });
+}
+
+function routePost(routePath, payload) {
+  const route = routes.get(routePath);
+  if (!route) throw new Error("route not registered: " + routePath);
+  return new Promise((resolve) => {
+    let status = 200;
+    let body = "";
+    const listeners = {};
+    const res = {
+      writeHead(s) { status = s; },
+      end(chunk) { if (chunk) body += chunk; resolve({ status, body }); },
+    };
+    route.handler({ url: routePath, method: "POST", on(ev, cb) { listeners[ev] = cb; } }, res);
+    if (listeners.data) listeners.data(Buffer.from(JSON.stringify(payload)));
+    if (listeners.end) listeners.end();
   });
 }
 
@@ -557,6 +581,63 @@ try {
   eq("场景7: 重规划后完成", resumed.status, "done");
   eq("场景7: 重规划后两个叶子都执行", resumed.plan.length, 2);
   eq("场景7: 重规划后叶子 done", resumed.plan.every((x) => x.status === "done"), true);
+}
+
+// ---------- 场景 8：暂停在叶子边界生效 → resume 从未完成叶子继续 ----------
+{
+  plannerScript = [
+    JSON.stringify({
+      leaf: false,
+      children: [
+        { title: "暂停前叶子", goal: "g1", verify: "v1", leaf: true },
+        { title: "暂停后叶子", goal: "g2", verify: "v2", leaf: true },
+      ],
+    }),
+  ];
+  plannerPrompts = [];
+  execCalls = [];
+  verifyCalls = [];
+  reflectCalls = [];
+  verifierPass = () => true;
+  let pauseHttp = null;
+  onExecutorDone = async (id) => {
+    if (id !== "P1") return;
+    const persisted = JSON.parse(fs.readFileSync(path.join(tempHome, ".dsh", "autoharness-runs.json"), "utf8"));
+    const latest = persisted[persisted.length - 1];
+    pauseHttp = await routePost("/autoharness/api/pause", { runId: latest.runId });
+  };
+
+  const r = await run({ task: "暂停语义任务", type: "code" });
+  eq("场景8: 暂停后 run 状态为 paused", r.status, "paused");
+  check("场景8: 暂停不是 error", !r.error, r.error || "");
+  eq("场景8: 暂停后下一个叶子没有开始", execCalls.join(","), "P1");
+  eq("场景8: 已完成的叶子保留 done", r.plan[0].status, "done");
+  eq("场景8: 未开始的叶子退回 pending", r.plan[1].status, "pending");
+  check("场景8: steps 记录暂停", r.steps.some((s) => s.label === "暂停"));
+  check("场景8: pause 路由只置位（叶子边界生效）",
+    !!pauseHttp && pauseHttp.status === 200 && JSON.parse(pauseHttp.body).immediate === false,
+    pauseHttp ? pauseHttp.body : "没有调 pause");
+  onExecutorDone = null;
+
+  const pausedState = JSON.parse((await routeGet("/autoharness/api/state", "/autoharness/api/state?run=" + r.runId)).body);
+  eq("场景8: 落盘状态 paused", pausedState.status, "paused");
+  eq("场景8: 落盘 phase paused", pausedState.phase, "paused");
+  eq("场景8: 清掉 pauseRequested", pausedState.pauseRequested, false);
+  eq("场景8: 清空 current", pausedState.current, null);
+  eq("场景8: 树根上卷为 partial", pausedState.tree.status, "partial");
+
+  // resume：不重新规划，只跑剩下那个 pending 叶子。
+  plannerScript = [];
+  plannerPrompts = [];
+  execCalls = [];
+  verifyCalls = [];
+  reflectCalls = [];
+  verifierPass = () => true;
+  const resumed = await run({ resume: r.runId });
+  eq("场景8: resume 后 done", resumed.status, "done");
+  eq("场景8: resume 不重新规划", plannerPrompts.length, 0);
+  eq("场景8: resume 只执行剩余叶子", execCalls.join(","), "P2");
+  eq("场景8: resume 后所有叶子 done", resumed.plan.every((x) => x.status === "done"), true);
 }
 
 } finally {

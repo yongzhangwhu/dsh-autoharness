@@ -141,6 +141,19 @@ The panel is just a client of these routes; they are stable enough to build your
 | `GET` | `/autoharness/api/v2/runs` | Same payload as `v1/runs`, registered through `ctx.effect` so it picks up new fields after a plugin hot reload; the panel tries it first |
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` — delete a run |
 | `POST` | `/autoharness/api/start` | `{ "task", "type", "acceptance" }` — inject the task as a user message so the current session agent calls the tool itself; returns `{ submitted: true }` (409 without an active agent). The panel uses `/autoharness/api/v2/start`, which is effect-scoped so a plugin hot reload can replace its handler |
+| `POST` | `/autoharness/api/pause` | `{ "runId": "…" }` — request a pause; sets `pauseRequested` and returns `{ "paused": true, "runId": "…", "immediate": false }`. The running loop stops at the next leaf boundary. A run with no active loop (`done` / `partial` / `error` / `interrupted`) becomes `paused` immediately (`immediate: true`). `405` for other methods, `400` without `runId`, `404` for an unknown run |
+| `POST` | `/autoharness/api/resume` | `{ "runId": "…" }` — clear `pauseRequested` and inject a user message asking the session agent to call `autoharness_run({ resume: "<runId>" })`; returns `{ "submitted": true, "runId": "…", "agentId": "…" }` (`409` without an active agent, `404` unknown run, `400` without `runId`). Both pause and resume are registered through `ctx.effect` so a plugin hot reload can replace them |
+
+Pausing is **cooperative and only takes effect at leaf boundaries**: an in-flight
+executor / verifier is allowed to finish, already `done` / `fail` leaves keep their
+status, and every unfinished node falls back to `pending`. The run is stored as
+`paused` (not an error), and `resume` executes the remaining leaves without
+re-planning. From a shell:
+
+```bash
+curl -X POST http://127.0.0.1:<port>/autoharness/api/pause  -H 'content-type: application/json' -d '{"runId":"run-…"}'
+curl -X POST http://127.0.0.1:<port>/autoharness/api/resume -H 'content-type: application/json' -d '{"runId":"run-…"}'
+```
 
 ## How it works
 

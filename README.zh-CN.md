@@ -139,6 +139,17 @@ DSH 停止时还停在 `planning` / `executing` 的 run，会在下次启动时�
 | `GET` | `/autoharness/api/v2/runs` | 与 `v1/runs` 相同，但用 `ctx.effect` 注册，插件热重载后能加载新字段；面板优先请求它 |
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` 删除一条 run |
 | `POST` | `/autoharness/api/start` | `{ "task", "type", "acceptance" }` 把任务作为用户消息注入当前会话，由 agent 自己调用工具；返回 `{ submitted: true }`（没有活跃 agent 时 409）。面板用 `/autoharness/api/v2/start`，它按 effect 注册，插件热重载后能替换 handler |
+| `POST` | `/autoharness/api/pause` | `{ "runId": "…" }` 请求暂停：置 `pauseRequested`，返回 `{ "paused": true, "runId": "…", "immediate": false }`；执行循环在下一个叶子边界停下。没有活动循环的 run（`done` / `partial` / `error` / `interrupted`）直接变成 `paused`（`immediate: true`）。非 POST 返回 405，缺 `runId` 返回 400，run 不存在返回 404 |
+| `POST` | `/autoharness/api/resume` | `{ "runId": "…" }` 清除 `pauseRequested`，并注入一条用户消息，让会话 agent 调用 `autoharness_run({ resume: "<runId>" })`；返回 `{ "submitted": true, "runId": "…", "agentId": "…" }`（没有活跃 agent 409、run 不存在 404、缺 `runId` 400）。pause / resume 都用 `ctx.effect` 注册，插件热重载后能替换 |
+
+暂停是**协作式**的，**只在叶子边界生效**：正在跑的 executor / verifier 会先完成，
+已经 `done` / `fail` 的叶子保留原状态，未完成的节点退回 `pending`；run 记为
+`paused`（不是 error），`resume` 不会重新规划，只执行剩下的叶子。命令行示例：
+
+```bash
+curl -X POST http://127.0.0.1:<port>/autoharness/api/pause  -H 'content-type: application/json' -d '{"runId":"run-…"}'
+curl -X POST http://127.0.0.1:<port>/autoharness/api/resume -H 'content-type: application/json' -d '{"runId":"run-…"}'
+```
 
 ## 工作方式
 

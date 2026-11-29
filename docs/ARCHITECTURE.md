@@ -1,7 +1,7 @@
 # Architecture
 
 AutoHarness is a two-part DSH plugin: a host half that runs the loop, and a browser
-half that renders it. They talk over three small HTTP routes.
+half that renders it. They talk over a handful of small HTTP routes.
 
 ```
 ┌──────────────────────────── DSH host ────────────────────────────┐
@@ -10,7 +10,7 @@ half that renders it. They talk over three small HTTP routes.
 │   ├─ autoharness_run tool ──► run loop ──► subagents (spawn)      │
 │   │                             │                                │
 │   ├─ run store (globalThis) ◄───┘  + ~/.dsh/autoharness-runs.json │
-│   └─ web routes: /state /v1/runs /delete                         │
+│   └─ web routes: /state /v1/runs /delete /pause /resume          │
 │                                                                  │
 └──────────────────────────────┬───────────────────────────────────┘
                                │ same-origin fetch, poll 2.5 s
@@ -44,10 +44,11 @@ empty.
   "task": "给博客项目补一个 RSS 订阅接口 …",
   "type": "code",                 // code | doc | research | data | design | manual
   "acceptance": "GET /feed.xml 返回合法 RSS 2.0\npnpm test 全绿",
-  "status": "executing",          // run-level: planning | executing | done | partial | error | interrupted
-  "phase": "executing",           // coarse phase: planning | executing | done
+  "status": "executing",          // run-level: planning | executing | paused | done | partial | error | interrupted
+  "phase": "executing",           // coarse phase: planning | executing | paused | done
   "current": "P1.2",              // leaf currently being worked on
   "planningComplete": true,       // false while planTree is still growing the tree
+  "pauseRequested": false,        // true between POST /pause and the next leaf boundary
   "createdAt": 1795964400000,
   "updatedAt": 1795965960000,
   "tree": {                       // recursive plan tree; root = the whole task
@@ -110,6 +111,7 @@ shape into leaf children. The panel also tolerates plan items without `status`.
 |---|---|---|
 | `planning` | run | planner is recursively splitting the requirement |
 | `executing` | run / branch | loop is running |
+| `paused` | run | pause requested and settled at a leaf boundary; unfinished nodes are `pending` |
 | `pending` | branch / leaf / step | not started; also used for `overCap` leaves skipped in the current run and leaves left over when the execution budget runs out |
 | `done` | run / branch / leaf / step | passed (branch: all children done) |
 | `partial` | run / branch | finished, but not every child passed or is still pending |
@@ -176,6 +178,21 @@ executeNode(node):
 run.status = root.status === "done" ? "done" : "partial"
 ```
 
+**Pause is checked at leaf boundaries.** `POST /autoharness/api/pause` only sets
+`pauseRequested = true`; the loop calls `checkPaused()` at the start of
+`runIncrement`, at the start of `executeNode`, and before/after every child in
+`executeNode`'s loop. A hit throws an `AH_PAUSED` error that the top-level catch
+handles before the generic error path: unfinished nodes (including the running leaf)
+fall back to `pending`, `done` / `fail` are preserved, the run becomes
+`status = phase = "paused"`, `current = null`, `pauseRequested = false`, and a
+`暂停` step is recorded. The tool then returns `{status:"paused"}` rather than
+`error`. Because a leaf runs executor → verifier → (reflector) as one unit, an
+in-flight leaf always finishes before the pause is applied — that is the documented
+granularity, not a bug. Runs without an active loop are paused immediately by the
+route. `POST /autoharness/api/resume` clears `pauseRequested` and asks the session
+agent to call `autoharness_run({resume})`; the tool's resume branch clears the flag
+again and continues from the pending leaves.
+
 Every role is a **fresh subagent** started with
 `ctx.get("subagents").startActivation({ provider: "spawn", delivery: "caller", parent: exec.agent, signal: exec.signal, cwd })`
 and awaited through `act.result`. Because `delivery` is `caller`, the loop owns the
@@ -218,9 +235,9 @@ explicit non-zero `exit code` in the verifier text also forces a failure.
 
 `autoharness_run({ resume: "<runId>" })`:
 
-1. Loads the existing run, resets `status`/`phase` to `executing`, clears `error`. If the
-   previous process died in the middle of planning (`planningComplete === false`), the
-   half-built tree is discarded and planning restarts.
+1. Loads the existing run, resets `status`/`phase` to `executing`, clears `error` and
+   `pauseRequested`. If the previous process died in the middle of planning
+   (`planningComplete === false`), the half-built tree is discarded and planning restarts.
 2. Normalizes the tree: a current-format tree is kept (child statuses are rolled up), and
    a legacy run with `phases[].increments` is migrated to leaf children with the old IDs.
 3. `executeNode` skips any subtree whose status is `done`; failed and pending leaves run
@@ -247,10 +264,13 @@ rewritten — this is what stops the panel from showing a task that will never p
 | `GET /autoharness/api/state` | newest run (or `?run=<id>`); `404 {error:"run not found"}` when unknown, `{status:"idle"}` when nothing ran yet |
 | `GET /autoharness/api/v1/runs` | summary list, newest first, with `current`, `updatedAt`, counts |
 | `POST /autoharness/api/delete` | `{runId}`; `405` for other methods |
+| `POST /autoharness/api/pause` | `{runId}`; sets `pauseRequested` and returns `{paused, runId, immediate}`; `405` / `400` / `404` for wrong method, missing `runId`, unknown run |
+| `POST /autoharness/api/resume` | `{runId}`; clears `pauseRequested` and injects a resume message into the current session agent (`{submitted, runId, agentId}`; `409` without an agent, `404` / `400` as above) |
 
 They are registered as exact routes on the DSH web server and are served alongside the
 DSH UI; exposure therefore follows your DSH deployment. No mutation happens through
-`GET`. Delete is the only write route and it only removes a run from the local store.
+`GET`. Pause / resume are registered through `ctx.effect` so a plugin hot reload can
+replace their handlers; delete is the only route that removes a run from the local store.
 
 ## Client half — `client.js`
 
@@ -281,8 +301,8 @@ the tool (the tool needs an agent context). Real runs start from the conversatio
 | File | What it does |
 |---|---|
 | `test/plan-tree.mjs` | Pure plan-tree logic with a scripted fake planner: `parseNodePlan` aliases/fences/arrays, `decideNode` depth/budget/leaf-cap stops, no truncation, unique path-style IDs, rollup, legacy migration, `panelPhasesFromTree` (no duplicated leaf ID). |
-| `test/integration-recursive.mjs` | Imports `index.js` with fake `subagents`/`agent`/`webServer` and drives `autoharness_run`: recursive split → serial leaf execution, sibling failure does not block, rollup → run status, over-cap leaves skipped then completed on resume, execution-budget exhaustion keeps pending leaves and returns `partial`, resume skips `done`, legacy migration, half-tree replanning, `/state` panel derivation. |
-| `test/panel-harness.mjs` | Loads `client.js` into `vm` with a ~150-line React shim (hooks, refs, effects), fake `fetch`, manual timers; drives the panel through list → detail → back → poll and asserts on the rendered text tree. Covers a recursive-tree state (top-level leaf phase must not render the same ID twice, row order), live focus `nodeId`→`P1-A1`, the chain card after clicking a map node, `running` status label, warnings card/badge, and list/detail current display IDs. `AH_RUNS=…` replays real history. |
+| `test/integration-recursive.mjs` | Imports `index.js` with fake `subagents`/`agent`/`webServer` and drives `autoharness_run`: recursive split → serial leaf execution, sibling failure does not block, rollup → run status, over-cap leaves skipped then completed on resume, execution-budget exhaustion keeps pending leaves and returns `partial`, resume skips `done`, legacy migration, half-tree replanning, pause at a leaf boundary → `paused` → resume completes, `/state` panel derivation. |
+| `test/panel-harness.mjs` | Loads `client.js` into `vm` with a ~150-line React shim (hooks, refs, effects), fake `fetch`, manual timers; drives the panel through list → detail → back → poll and asserts on the rendered text tree. Covers a recursive-tree state (top-level leaf phase must not render the same ID twice, row order), live focus `nodeId`→`P1-A1`, the chain card after clicking a map node, `running` status label, warnings card/badge, list/detail current display IDs, and the pause / resume controls (POST bodies, success text, `已暂停`, no retry, paused run stops `/state` polling). `AH_RUNS=…` replays real history. |
 | `test/host-routes.mjs` | Imports `index.js` with a fake `ctx`, captures the routes, and calls them against a temp `HOME` copy of the run file. Verifies registration, payloads, 404, interrupted marking, and that other runs are untouched. |
 | `test/verdict.mjs` | `judgeVerdict` regression cases (VERDICT line, MAIN_EXIT, negative tests). |
 | `test/render-preview.mjs` | Serializes the rendered panel to a standalone HTML file (fixture data, 420 px stage) for visual review and the screenshots in `docs/`. |

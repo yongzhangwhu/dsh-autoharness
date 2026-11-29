@@ -557,6 +557,98 @@ export function apply(ctx, config) {
         /* 已注册，忽略 */
       }
     }
+
+    // 暂停 / 继续：都是 POST + {runId}。用 ctx.effect 注册，热重载后能替换 handler。
+    function readJsonBody(req, cb) {
+      var raw = "";
+      req.on("data", function (c) { raw += c; });
+      req.on("end", function () {
+        try {
+          cb(null, JSON.parse(raw || "{}"));
+        } catch (e) {
+          cb(e);
+        }
+      });
+    }
+    function registerEffectRoute(routePath, handler) {
+      if (typeof ctx.effect === "function") {
+        ctx.effect(function () {
+          return webServer.register({ kind: "exact", path: routePath, handler: handler });
+        });
+        return;
+      }
+      try {
+        webServer.register({ kind: "exact", path: routePath, handler: handler });
+      } catch (e) {
+        /* 已注册，忽略 */
+      }
+    }
+    function pauseHandler(req, res) {
+      if (req.method !== "POST") {
+        res.writeHead(405, { Allow: "POST" });
+        res.end();
+        return;
+      }
+      readJsonBody(req, function (err, d) {
+        if (err) return json(res, 400, { error: "invalid JSON body" });
+        var runId = d && typeof d.runId === "string" ? d.runId.trim() : "";
+        if (!runId) return json(res, 400, { error: "runId 不能为空" });
+        var run = store().runs.get(runId);
+        if (!run) return json(res, 404, { error: "run not found" });
+        run.pauseRequested = true;
+        run.pauseRequestedAt = Date.now();
+        run.updatedAt = run.pauseRequestedAt;
+        // 没有活动执行循环的 run 不用等叶子边界，直接进入 paused。
+        var active =
+          run.status === "planning" || run.status === "executing" || run.status === "running";
+        if (!active) {
+          run.status = "paused";
+          run.phase = "paused";
+          run.current = null;
+        }
+        saveRuns();
+        json(res, 200, { paused: true, runId: runId, immediate: !active });
+      });
+    }
+    function resumeHandler(req, res) {
+      if (req.method !== "POST") {
+        res.writeHead(405, { Allow: "POST" });
+        res.end();
+        return;
+      }
+      readJsonBody(req, function (err, d) {
+        if (err) return json(res, 400, { error: "invalid JSON body" });
+        var runId = d && typeof d.runId === "string" ? d.runId.trim() : "";
+        if (!runId) return json(res, 400, { error: "runId 不能为空" });
+        var run = store().runs.get(runId);
+        if (!run) return json(res, 404, { error: "run not found" });
+        var agent = currentAgent();
+        if (!agent || typeof agent.followup !== "function") {
+          return json(res, 409, {
+            error: "没有活跃会话：请先在对话里发一条消息，再从面板继续",
+          });
+        }
+        run.pauseRequested = false;
+        run.pauseRequestedAt = null;
+        run.resumeRequestedAt = Date.now();
+        saveRuns();
+        var text =
+          "请用 AutoHarness 续跑任务 runId：" +
+          runId +
+          '。直接调用 autoharness_run 工具并传 resume="' +
+          runId +
+          '"，从中断处继续，不要先追问。';
+        agent.followup({
+          id: randomUUID(),
+          role: "user",
+          content: [{ type: "text", text: text }],
+          source: { kind: "user" },
+        });
+        json(res, 200, { submitted: true, runId: runId, agentId: agent.id });
+      });
+    }
+    registerEffectRoute("/autoharness/api/pause", pauseHandler);
+    registerEffectRoute("/autoharness/api/resume", resumeHandler);
   }
 
   ctx.tools.register({
@@ -629,6 +721,8 @@ export function apply(ctx, config) {
         state.status = "executing";
         state.phase = "executing";
         state.error = null;
+        state.pauseRequested = false;
+        state.pauseRequestedAt = null;
         s.lastRunId = state.runId;
         state.steps = state.steps || [];
         state.phases = state.phases || [];
@@ -655,6 +749,8 @@ export function apply(ctx, config) {
           current: null,
           tree: null,
           planningComplete: false,
+          pauseRequested: false,
+          pauseRequestedAt: null,
           warnings: [],
           createdAt: Date.now(),
         };
@@ -697,6 +793,15 @@ export function apply(ctx, config) {
           cwd: taskCwd,
         });
         return await act.result;
+      }
+
+      // 暂停只在「叶子边界」生效：runIncrement 开头、executeNode 的每个子节点前后。
+      // 正在执行的 executor / verifier 不会被中断，避免把子代理停在半路。
+      function checkPaused() {
+        if (!state.pauseRequested) return;
+        var pe = new Error("已请求暂停（当前叶子完成后停止）");
+        pe.code = "AH_PAUSED";
+        throw pe;
       }
 
       try {
@@ -877,6 +982,7 @@ export function apply(ctx, config) {
         // ===================== 叶子闭环（executor → verifier → reflector） =====================
         var maxAttempts = 3;
         async function runIncrement(leaf) {
+          checkPaused();
           var attempts = 0;
           var passed = false;
           var feedback = "";
@@ -953,6 +1059,7 @@ export function apply(ctx, config) {
 
         // ===================== 递归执行：只跑叶子，分支聚合，失败不阻塞兄弟 =====================
         async function executeNode(node) {
+          checkPaused();
           if (!node) return false;
           if (node.status === "done") return true;
           if (node.leaf) {
@@ -967,7 +1074,10 @@ export function apply(ctx, config) {
           node.status = "running";
           var kids = node.children || [];
           for (var ci = 0; ci < kids.length; ci++) {
+            checkPaused();
             await executeNode(kids[ci]);
+            // 暂停请求可能在子节点执行期间到达；子节点本身已完成，兄弟节点不再开始。
+            checkPaused();
             syncPlanState(state);
           }
           node.status = rollup(node);
@@ -1036,6 +1146,33 @@ export function apply(ctx, config) {
           warningCount: (state.warnings || []).length,
         };
       } catch (e) {
+        // 暂停不是错误：把未完成的节点退回 pending（保留 done / fail），run 记 paused，
+        // 返回正常结构，resume 从断点继续。必须在预算 / error 分支之前处理。
+        if (e && e.code === "AH_PAUSED") {
+          settleAfterBudget(state.tree);
+          state.status = "paused";
+          state.phase = "paused";
+          state.current = null;
+          state.pauseRequested = false;
+          state.error = null;
+          state.stack = null;
+          state.steps.push({
+            agent: "executor",
+            label: "暂停",
+            status: "done",
+            detail: "暂停请求已在叶子边界生效：未完成的叶子保持 pending，继续时从中断处执行",
+          });
+          syncPlanState(state);
+          saveRuns();
+          return {
+            runId: state.runId,
+            status: "paused",
+            phases: state.phases,
+            plan: state.plan,
+            steps: state.steps,
+            warningCount: (state.warnings || []).length,
+          };
+        }
         state.status = "error";
         state.error = errText(e);
         state.stack = String((e && e.stack) || "").split("\n").slice(0, 8).join("\n");
