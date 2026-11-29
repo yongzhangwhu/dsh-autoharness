@@ -374,6 +374,116 @@ window.__ModuleLoader__.load({
       return map;
     }
 
+    // 思维导图式总览：需求 → 阶段 → 增量，左到右分三列，状态着色。
+    // 只画结构和状态，点选 / 验收细节交给下面的计划树。
+    function renderMindMap(run, stOf) {
+      var phases = run.phases || [];
+      var plan = run.plan || [];
+      var groups = phases.length
+        ? phases.map(function (p) { return { id: p.id || "P", title: p.title || p.goal || "", status: p.status, items: p.increments || [] }; })
+        : (plan.length ? [{ id: "计划", title: "全部增量", status: run.status, items: plan }] : []);
+      if (!groups.length) return null;
+
+      var W = 340, PAD = 8;
+      var RW = 74, RH = 38, PW = 96, PH = 38, IW = 116, IH = 24;
+      var GX = 18, GY = 8, IS = 4;
+      var x0 = PAD, x1 = x0 + RW + GX, x2 = x1 + PW + GX;
+
+      var blocks = groups.map(function (g) {
+        var incH = g.items.length ? g.items.length * IH + (g.items.length - 1) * IS : IH;
+        return { g: g, h: Math.max(PH, incH), incH: incH };
+      });
+      var totalH = blocks.reduce(function (a, b) { return a + b.h; }, 0) + (blocks.length - 1) * GY;
+      var H = Math.max(totalH, RH) + PAD * 2;
+      var rootY = (H - RH) / 2;
+
+      var y = PAD;
+      blocks.forEach(function (b) {
+        b.top = y;
+        b.phaseY = b.top + (b.h - PH) / 2;
+        b.incTop = b.top + (b.h - b.incH) / 2;
+        y += b.h + GY;
+      });
+
+      var color = function (st) {
+        if (st === "done") return "#34d399";
+        if (st === "fail" || st === "error") return "#fb7185";
+        if (st === "running" || st === "executing" || st === "planning") return "#7dd3fc";
+        if (st === "partial") return "#fbbf24";
+        return "#64748b";
+      };
+      var label = function (st) {
+        return st === "done" ? "通过" : st === "fail" ? "失败" : st === "running" ? "运行中" : st === "partial" ? "部分" : "排队";
+      };
+      var cut = function (s, n) { s = s || ""; return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+
+      var flat = [];
+      groups.forEach(function (g) { g.items.forEach(function (x) { flat.push(x); }); });
+      var doneAll = flat.filter(function (x) { return stOf(x) === "done"; }).length;
+
+      var edges = [];
+      var nodes = [];
+
+      nodes.push(
+        h("rect", { x: x0, y: rootY, width: RW, height: RH, rx: 9, fill: "var(--secondary)", stroke: "var(--border)" }),
+        h("text", { x: x0 + RW / 2, y: rootY + 15, textAnchor: "middle", fill: "var(--muted-foreground)", fontSize: 9 }, "需求"),
+        h("text", { x: x0 + RW / 2, y: rootY + 29, textAnchor: "middle", fill: "var(--foreground)", fontSize: 11, fontWeight: 700, fontFamily: "JetBrains Mono, ui-monospace, Consolas, monospace" }, doneAll + "/" + flat.length));
+
+      blocks.forEach(function (b) {
+        var g = b.g;
+        var done = g.items.filter(function (x) { return stOf(x) === "done"; }).length;
+        var pst = (function () {
+          if (g.items.some(function (x) { return stOf(x) === "running"; })) return "running";
+          if (g.items.some(function (x) { return stOf(x) === "fail"; })) return "fail";
+          if (g.items.length && done === g.items.length) return "done";
+          return g.status && g.status !== "pending" ? g.status : "pending";
+        })();
+        var pc = color(pst);
+        var ey = b.phaseY + PH / 2;
+        edges.push(h("path", {
+          d: "M " + (x0 + RW) + " " + (rootY + RH / 2) + " C " + (x0 + RW + GX / 2) + " " + (rootY + RH / 2) + ", " + (x1 - GX / 2) + " " + ey + ", " + x1 + " " + ey,
+          fill: "none", stroke: "var(--border-strong)", strokeWidth: 1,
+        }));
+        nodes.push(
+          h("rect", { x: x1, y: b.phaseY, width: PW, height: PH, rx: 9, fill: pc + "1f", stroke: pc + "80" }),
+          h("text", { x: x1 + 8, y: b.phaseY + 15, fill: pc, fontSize: 10, fontWeight: 700, fontFamily: "JetBrains Mono, ui-monospace, Consolas, monospace" }, g.id),
+          h("text", { x: x1 + PW - 8, y: b.phaseY + 15, textAnchor: "end", fill: "var(--subtle-foreground)", fontSize: 8, fontFamily: "JetBrains Mono, ui-monospace, Consolas, monospace" }, done + "/" + g.items.length),
+          h("text", { x: x1 + 8, y: b.phaseY + 29, fill: "var(--muted-foreground)", fontSize: 8.5 }, cut(g.title, 8)));
+
+        if (!g.items.length) {
+          var iy0 = b.incTop;
+          edges.push(h("path", {
+            d: "M " + (x1 + PW) + " " + ey + " C " + (x1 + PW + GX / 2) + " " + ey + ", " + (x2 - GX / 2) + " " + (iy0 + IH / 2) + ", " + x2 + " " + (iy0 + IH / 2),
+            fill: "none", stroke: "var(--border-strong)", strokeWidth: 1,
+          }));
+          nodes.push(
+            h("rect", { x: x2, y: iy0, width: IW, height: IH, rx: 7, fill: "var(--secondary)", stroke: "var(--border)", strokeDasharray: "3 3" }),
+            h("text", { x: x2 + 9, y: iy0 + 15, fill: "var(--subtle-foreground)", fontSize: 8.5 }, "正在拆解…"));
+        } else {
+          g.items.forEach(function (x, i) {
+            var iy = b.incTop + i * (IH + IS);
+            var st2 = stOf(x);
+            var c2 = color(st2);
+            edges.push(h("path", {
+              d: "M " + (x1 + PW) + " " + ey + " C " + (x1 + PW + GX / 2) + " " + ey + ", " + (x2 - GX / 2) + " " + (iy + IH / 2) + ", " + x2 + " " + (iy + IH / 2),
+              fill: "none", stroke: "var(--border-strong)", strokeWidth: 1,
+            }));
+            nodes.push(
+              h("rect", { x: x2, y: iy, width: IW, height: IH, rx: 7, fill: c2 + "1a", stroke: c2 + "73" }),
+              h("circle", { cx: x2 + 9, cy: iy + 12, r: 2.5, fill: c2 }),
+              h("text", { x: x2 + 16, y: iy + 15.5, fill: "var(--foreground)", fontSize: 8.5, fontWeight: 700, fontFamily: "JetBrains Mono, ui-monospace, Consolas, monospace" }, x.id),
+              h("text", { x: x2 + IW - 6, y: iy + 15.5, textAnchor: "end", fill: "var(--subtle-foreground)", fontSize: 8 }, label(st2)));
+          });
+        }
+      });
+
+      return h("div", { className: "card", style: { marginTop: 10, padding: "10px 10px 6px" } },
+        h("div", { className: "h", style: { marginBottom: 6 } },
+          h("span", { className: "label", style: { margin: 0 } }, "思维导图"),
+          h("span", { className: "mono faint" }, "需求 → 阶段 → 增量")),
+        h("svg", { viewBox: "0 0 " + W + " " + H, style: { width: "100%", height: "auto", display: "block", overflow: "visible" } }, edges, nodes));
+    }
+
     // 真实 run 的计划树：需求 → 阶段 → 增量，可逐层展开 / 收起；状态着色，执行时实时反映。
     function renderRunTree(run, stOf, sel, setSel, collapsed, toggle) {
       var phases = run.phases || [];
@@ -528,6 +638,7 @@ window.__ModuleLoader__.load({
         statCard(doneSteps, "步完成", "var(--ok)"),
         statCard(failSteps, "步失败", failSteps ? "var(--fail)" : "var(--muted-foreground)"));
 
+      var mindMap = renderMindMap(run, stOf);
       var flowCard = renderRunTree(run, stOf, sel, setSel, opts.collapsed || {}, opts.toggle || function () {});
 
       var stepsCard = h("div", { className: "card", style: { marginTop: 10 } },
@@ -583,10 +694,10 @@ window.__ModuleLoader__.load({
           "这一步对应新建任务里的「AI 优化需求」。真实 run 没有单独的优化调用：平台按任务类型把需求整理成验收契约，再交给 planner 拆解。"));
 
       // ③ 计划
-      var planStep = h("div", null, flowCard, stats, tips);
+      var planStep = h("div", null, mindMap, flowCard, stats, tips);
 
       // ④ 执行
-      var execStep = h("div", null, flowCard, stats, stepsCard);
+      var execStep = h("div", null, mindMap, flowCard, stats, stepsCard);
 
       // ⑤ 交付
       var planReview = h("div", { className: "card", style: { marginTop: 10 } },
@@ -988,6 +1099,7 @@ window.__ModuleLoader__.load({
             h("div", { style: { marginTop: 10 } },
               h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
             h("div", { className: "mono faint", style: { marginTop: 10, fontSize: 12 } }, "提交后会按这次需求重新拆解；下面是最近一次运行的计划结构，先看个样子："),
+            renderMindMap(real, statusOfRun(real)),
             renderRunTree(real, statusOfRun(real), sel, setSel, collapsed, togglePhase),
             h("div", { className: "row", style: { marginTop: 14 } },
               h("button", { className: "btn p", onClick: function () { setStage(3); } }, "查看执行 →")));
@@ -1085,7 +1197,7 @@ window.__ModuleLoader__.load({
           head, StageBar(stage, setStage),
           h("div", { style: { marginTop: 10 } },
             h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(2); } }, "← 计划")),
-          realCard, active, progressChart, queueCard, agents,
+          realCard, active, realActive ? renderMindMap(real, statusOfRun(real)) : null, progressChart, queueCard, agents,
           h("div", { className: "h", style: { marginTop: 14, fontSize: 12 } },
             h("span", { className: "mono faint" }, "事件 " + shown.length + "/" + EXEC.length),
             h("span", { className: "ok", style: { fontWeight: 600 } }, "完成 " + done),
