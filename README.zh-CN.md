@@ -7,7 +7,9 @@
 
 [English](README.md) · [设计说明](docs/DESIGN.md) · [架构](docs/ARCHITECTURE.md)
 
-![AutoHarness 面板 · 任务详情](docs/screenshots/detail-live.png)
+![AutoHarness 工作方式](docs/workflow-poster.png)
+
+*四个小角色共用同一个可验证循环：planner 挑一个增量，executor 实现，独立的 verifier 跑检查，没通过的交给 reflector 诊断后再重做。每通过一步就垒进项目，全部满足最初的验收标准才算完。*
 
 这个插件把 DSH 的「一次性子代理调用」组织成循环：planner 把需求拆成阶段和**可验证增量**，executor 逐个实现，verifier 用独立上下文实际检查验收标准，失败时 reflector 给出诊断供下一次修复。全程无人闸门，每一步都落盘，面板里能实时看，也能事后翻。
 
@@ -24,18 +26,6 @@
 - **可续跑** —— `resume: "<runId>"` 从第一个未完成的阶段/增量继续（超时、崩溃、DSH 重启之后都行）。
 - **实时面板** —— 首页、任务管理、任务详情（阶段/增量/验证状态/执行轨迹/报错）；运行中的任务每 2.5 秒自动刷新。
 - **数据只在本地** —— 运行状态存在 `~/.dsh/autoharness-runs.json`，插件不上传任何东西。
-
-## 截图
-
-| 首页 | 任务管理 |
-|---|---|
-| ![首页](docs/screenshots/home.png) | ![任务管理](docs/screenshots/tasks.png) |
-
-| 进行中任务详情 | 已完成任务详情 | 失败任务详情 |
-|---|---|---|
-| ![进行中](docs/screenshots/detail-live.png) | ![已完成](docs/screenshots/detail-done.png) | ![失败](docs/screenshots/detail-error.png) |
-
-> 截图由 `test/render-preview.mjs` 用 `test/fixtures/demo-runs.json`（虚构数据）渲染。
 
 ## 安装
 
@@ -106,10 +96,6 @@ DSH 停止时还停在 `planning` / `executing` 的 run，会在下次启动时�
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` 删除一条 run |
 
 ## 工作方式
-
-![AutoHarness 工作方式](docs/workflow-poster.png)
-
-*四个小角色共用同一个可验证循环：planner 挑一个增量，executor 实现，独立的 verifier 跑检查，没通过的交给 reflector 诊断后再重做。每通过一步就垒进项目，全部满足最初的验收标准才算完。*
 
 ```
 需求

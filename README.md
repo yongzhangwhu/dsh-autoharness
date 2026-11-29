@@ -7,7 +7,9 @@
 
 [简体中文](README.zh-CN.md) · [Design notes](docs/DESIGN.md) · [Architecture](docs/ARCHITECTURE.md)
 
-![AutoHarness panel — task detail](docs/screenshots/detail-live.png)
+![How AutoHarness works](docs/workflow-poster.png)
+
+*Four small roles share one verifiable loop: the planner picks one increment, the executor builds it, an independent verifier runs the check, and a failed increment goes to the reflector before being retried. Every pass is stacked into the project; the run ends only when the original acceptance criteria are met.*
 
 A DSH plugin that turns "one-shot subagent calls" into a loop: a planner splits the request into phases and small *verifiable increments*, an executor implements each increment, an independent verifier checks the acceptance criteria, and a reflector writes a diagnosis when verification fails so the next attempt can fix it. Everything runs without human gates and is recorded, so you can watch it live in the bundled panel or inspect it later.
 
@@ -24,18 +26,6 @@ It is a practical implementation of the ideas behind **Harness-of-Harness** (see
 - **Resumable** — `resume: "<runId>"` continues a run from its first unfinished phase/increment (after a timeout, a crash or a DSH restart).
 - **Live panel** — home, task list, and a per-task detail view (phases, increments, verification status, execution trace, errors). Progress refreshes every 2.5 s while a run is active.
 - **Local by default** — state lives in `~/.dsh/autoharness-runs.json`; nothing is uploaded anywhere by the plugin.
-
-## Screenshots
-
-| Home | Task list |
-|---|---|
-| ![Home](docs/screenshots/home.png) | ![Task list](docs/screenshots/tasks.png) |
-
-| Running task detail | Finished task detail | Failed run |
-|---|---|---|
-| ![Running](docs/screenshots/detail-live.png) | ![Done](docs/screenshots/detail-done.png) | ![Error](docs/screenshots/detail-error.png) |
-
-> Screenshots are rendered from `test/fixtures/demo-runs.json` (fictional data) by `test/render-preview.mjs`.
 
 ## Install
 
@@ -108,10 +98,6 @@ The panel is just a client of these routes; they are stable enough to build your
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` — delete a run |
 
 ## How it works
-
-![How AutoHarness works](docs/workflow-poster.png)
-
-*Four small roles share one verifiable loop: the planner picks one increment, the executor builds it, an independent verifier runs the check, and a failed increment goes to the reflector before being retried. Every pass is stacked into the project; the run ends only when the original acceptance criteria are met.*
 
 ```
 requirement
