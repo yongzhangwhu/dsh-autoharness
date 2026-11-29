@@ -896,7 +896,7 @@ window.__ModuleLoader__.load({
         if (!task) { setStage(0); return; }
         setSubmitting(true);
         setSubmitErr("");
-        fetch("/autoharness/api/start", {
+        fetch("/autoharness/api/v2/start", {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },

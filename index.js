@@ -409,49 +409,59 @@ export function apply(ctx) {
     } catch (e) {
       /* 已注册，忽略 */
     }
-    try {
-      webServer.register({
-        kind: "exact",
-        path: "/autoharness/api/start",
-        handler: function (req, res) {
-          if (req.method !== "POST") {
-            res.writeHead(405, { Allow: "POST" });
-            res.end();
-            return;
+    function startHandler(req, res) {
+      if (req.method !== "POST") {
+        res.writeHead(405, { Allow: "POST" });
+        res.end();
+        return;
+      }
+      var body = "";
+      req.on("data", function (c) { body += c; });
+      req.on("end", function () {
+        try {
+          var d = JSON.parse(body || "{}");
+          var task = String(d.task || "").trim();
+          if (!task) return json(res, 400, { error: "task 不能为空" });
+          var list = registryAgents();
+          var agent = currentAgent();
+          if (d.dryRun) return json(res, 200, { ok: true, dryRun: true, agents: list.length, agentId: agent ? agent.id : null });
+          if (!agent || typeof agent.followup !== "function") {
+            return json(res, 409, { error: "没有活跃会话：请先在对话里发一条消息，再从面板提交", agents: list.length });
           }
-          var body = "";
-          req.on("data", function (c) { body += c; });
-          req.on("end", function () {
-            try {
-              var d = JSON.parse(body || "{}");
-              var task = String(d.task || "").trim();
-              if (!task) return json(res, 400, { error: "task 不能为空" });
-              var list = registryAgents();
-              var agent = currentAgent();
-              if (d.dryRun) return json(res, 200, { ok: true, dryRun: true, agents: list.length, agentId: agent ? agent.id : null });
-              if (!agent || typeof agent.followup !== "function") {
-                return json(res, 409, { error: "没有活跃会话：请先在对话里发一条消息，再从面板提交", agents: list.length });
-              }
-              var lines = ["用 AutoHarness 跑这个任务：", task, ""];
-              if (d.type) lines.push("类型：" + d.type);
-              if (d.acceptance) lines.push("验收标准：", String(d.acceptance));
-              if (d.cwd) lines.push("工作目录：" + d.cwd);
-              lines.push("", "请直接调用 autoharness_run 工具执行，不要先追问。");
-              agent.followup({
-                id: randomUUID(),
-                role: "user",
-                content: [{ type: "text", text: lines.join("\n") }],
-                source: { kind: "user" },
-              });
-              json(res, 200, { submitted: true, agentId: agent.id, at: Date.now(), task: task });
-            } catch (e) {
-              json(res, 500, { error: errText(e) });
-            }
+          var lines = ["用 AutoHarness 跑这个任务：", task, ""];
+          if (d.type) lines.push("类型：" + d.type);
+          if (d.acceptance) lines.push("验收标准：", String(d.acceptance));
+          if (d.cwd) lines.push("工作目录：" + d.cwd);
+          lines.push("", "请直接调用 autoharness_run 工具执行，不要先追问。");
+          agent.followup({
+            id: randomUUID(),
+            role: "user",
+            content: [{ type: "text", text: lines.join("\n") }],
+            source: { kind: "user" },
           });
-        },
+          json(res, 200, { submitted: true, agentId: agent.id, at: Date.now(), task: task });
+        } catch (e) {
+          json(res, 500, { error: errText(e) });
+        }
       });
+    }
+    // v1 保留兼容：本进程里可能已被旧实例注册，无法替换
+    try {
+      webServer.register({ kind: "exact", path: "/autoharness/api/start", handler: startHandler });
     } catch (e) {
       /* 已注册，忽略 */
+    }
+    // v2：用 ctx.effect 注册，插件卸载时自动注销，热重载后能加载新 handler
+    if (typeof ctx.effect === "function") {
+      ctx.effect(function () {
+        return webServer.register({ kind: "exact", path: "/autoharness/api/v2/start", handler: startHandler });
+      });
+    } else {
+      try {
+        webServer.register({ kind: "exact", path: "/autoharness/api/v2/start", handler: startHandler });
+      } catch (e) {
+        /* 已注册，忽略 */
+      }
     }
   }
 

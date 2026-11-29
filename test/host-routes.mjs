@@ -92,7 +92,7 @@ function post(routePath, payload) {
 const list = JSON.parse((await call("/autoharness/api/v1/runs", "/autoharness/api/v1/runs")).body);
 const afterRuns = JSON.parse(fs.readFileSync(copyFile, "utf8"));
 
-check("注册了 4 条 web 路由", routes.size === 4, [...routes.keys()].join(", "));
+check("注册了 5 条 web 路由", routes.size === 5, [...routes.keys()].join(", "));
 check("注册了 autoharness_run 工具", tools.some((t) => t.name === "autoharness_run"));
 const startEmpty = await post("/autoharness/api/start", { task: "" });
 check("start 拒绝空任务", startEmpty.status === 400, startEmpty.body);
