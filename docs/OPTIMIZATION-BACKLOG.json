@@ -1,0 +1,443 @@
+[
+  {
+    "id": "A1",
+    "area": "01-任务入口",
+    "gap": "type 无枚举校验：schema 只把六个枚举写在 description，非法值会被静默套上 code 评分表。",
+    "proposal": "工具 schema 加 enum；宿主解析 d.type 做白名单，非法值返回 400 并列出合法值；兜底命中时补 type-fallback warning。",
+    "impact": "错误 type 从「planner + 3×executor + 3×verifier ≈ 8 次调用后 fail」降为 0 次子代理调用即 400。",
+    "priority": "P1",
+    "evidence": "index.js:665; index.js:1003; index.js:506"
+  },
+  {
+    "id": "A2",
+    "area": "01-任务入口",
+    "gap": "cwd 只做 trim，不做存在性/绝对化校验，目录不存在也会照常启动子代理。",
+    "proposal": "规划前对 cwd 做 path.resolve + realpathSync + isDirectory 校验，失败抛 AH_BAD_CWD，在 planTree 之前终止；解析结果写回 state.cwd。",
+    "impact": "cwd 错误从「executor 阶段暴露 + 错误目录产物 + 可能烧完 90 次」前移为 0 次 spawn 即失败。",
+    "priority": "P1",
+    "evidence": "index.js:779; index.js:872"
+  },
+  {
+    "id": "A3",
+    "area": "01-任务入口",
+    "gap": "并发/去重只在客户端 inflightRef，宿主 startHandler 与 execute 无单飞约束。",
+    "proposal": "宿主维护 Map<agentId, runId>，同会话已有 planning/executing 的 run 时返回 409，除非显式 force:true。",
+    "impact": "同会话并发 run 从无上限收敛为 1，会话级预算上界从 N×90 降为 ≤90。",
+    "priority": "P2",
+    "evidence": "client.js:1236; index.js:506"
+  },
+  {
+    "id": "A4",
+    "area": "01-任务入口",
+    "gap": "文档漂移：ARCHITECTURE 路由表只列 5 条（实际 8 条）、轮询写成 /v1 每 4 s（实际 /v2 每 2.5 s）、向导被写成 mock。",
+    "proposal": "改写路由表与轮询/向导描述，并新增 test/docs-drift.mjs：从 index.js 的 path 字面量集合与文档路由表比对，挂进 npm test。",
+    "impact": "路由/向导/轮询三处文档漂移由自动测试锁死，当前为 0 条自动检查。",
+    "priority": "P1",
+    "evidence": "docs/ARCHITECTURE.md:264; docs/ARCHITECTURE.md:296; test/host-routes.mjs:98"
+  },
+  {
+    "id": "B1",
+    "area": "02-规划",
+    "gap": "planner prompt 把 task 截到 1500 字符、acceptance 截到 600 字符且不产生 warning；600 字符后的验收约束 planner 完全不可见，verifier 却只按 leaf.verify 判定。",
+    "proposal": "验收改为「头 400 + 尾 200」双保窗口，截断时 addWarning('prompt-truncated')；state.acceptance 保留原文作为 run 级事实源，并要求 planner 逐字保留硬约束。",
+    "impact": "验收约束从「600 字符后 100% 丢失」变为「首尾必保 + 显式告警」，消除在残缺契约上判 done 的风险。",
+    "priority": "P0",
+    "evidence": "index.js:850; index.js:852; index.js:128"
+  },
+  {
+    "id": "B2",
+    "area": "02-规划",
+    "gap": "planner 输出不可解析时 decideNode 静默当叶子，无 warning、无 step，用户只看到「没拆」。",
+    "proposal": "解析失败返回 reason:'parse-error' 并 emit parse-error 事件，宿主映射为 warning + planner step，面板标记该叶子。",
+    "impact": "planner 契约违反从 0 条观测变为 100% 可见，可统计契约遵守率。",
+    "priority": "P1",
+    "evidence": "lib/plan-tree.mjs:193; lib/plan-tree.mjs:592"
+  },
+  {
+    "id": "B3",
+    "area": "02-规划",
+    "gap": "MAX_CALLS / MAX_DEPTH / PLAN_BUDGET / MAX_LEAVES 全是模块级常量，长任务只能改代码调预算。",
+    "proposal": "新增 resolveBudgetLimits，按 config > 配置文件 > AH_* 环境变量 > 默认三级覆盖，并钳制 calls∈[20,600]、depth∈[2,8]、planBudget≤0.5×calls。",
+    "impact": "预算/深度从「只能改代码」变为三级覆盖 + 钳制，planTree 与 applyFinalLeafCap 共用同一份结果。",
+    "priority": "P1",
+    "evidence": "index.js:56; index.js:59; index.js:36"
+  },
+  {
+    "id": "B4",
+    "area": "02-规划",
+    "gap": "最终叶子上限用固定除数 2（floor((90-planCalls)/2)），而最坏一个叶子要 8 次调用，估算偏乐观约 4 倍。",
+    "proposal": "除数改为 clamp(ewmaCallsPerLeaf, 2, 8)，每个叶子结束按实际消耗更新 EWMA，costModel 落库并在面板显示除数来源。",
+    "impact": "planCalls=1 时上限从 44 收敛到约 29（按 3 次/叶），把「跑到一半预算耗尽」提前为规划期 overCap + warning。",
+    "priority": "P1",
+    "evidence": "index.js:329; index.js:59"
+  },
+  {
+    "id": "B5",
+    "area": "02-规划",
+    "gap": "深度到限时 makeLeaf(node, null) 把大节点伪装成叶子，goal 不可一次执行也只能失败重试、不会重拆。",
+    "proposal": "深度耗尽且 goal 缺少可执行命令/可核对产物迹象时标 leaf.weakContract 并 emit depth-leaf-weak，交给契约 lint 与面板展示。",
+    "impact": "弱契约叶子在规划期即可统计，不再等到 3 次重试全败才暴露。",
+    "priority": "P2",
+    "evidence": "lib/plan-tree.mjs:554; lib/plan-tree.mjs:568"
+  },
+  {
+    "id": "C1",
+    "area": "03-执行",
+    "gap": "budget 是 execute 局部变量，resume 重新从 0 开始，N 次续跑 = N×90 次调用，run 上无累计用量字段。",
+    "proposal": "spawn 维护 state.usage={calls,byRole,attempts,elapsedMs,resumes} 并落库；预算判断改用 state.usage.calls >= maxRunCalls；resume 不清 usage。",
+    "impact": "run 累计调用上界从 N×90 降为 maxRunCalls（默认 90），无人值守时成本重新有界且可审计。",
+    "priority": "P0",
+    "evidence": "index.js:778; index.js:782; README.md:182"
+  },
+  {
+    "id": "C2",
+    "area": "03-执行",
+    "gap": "四个角色共用同一份 startActivation 选项，verifier 与 executor 权限相同，「独立验证」只靠新起一个子代理。",
+    "proposal": "引入 ROLE_PROFILES 按角色下发选项；startActivation 不支持工具白名单时退化为 verifier 前后产物摘要（文件名+size+mtime 哈希）写入 step.artifactDigest。",
+    "impact": "独立验证从「全靠自觉」变为可审计的前后比对，产物被改会留下 artifact-changed 记录。",
+    "priority": "P1",
+    "evidence": "index.js:789; index.js:798"
+  },
+  {
+    "id": "C3",
+    "area": "03-执行",
+    "gap": "子代理只透传 exec.signal，无单次超时与 watchdog，卡住的 planner/executor 一路耗到 8 小时工具超时。",
+    "proposal": "按角色加超时（planner 2min / verifier 15min / executor 30min / reflector 5min），用 Promise.race + AbortController 合并 signal；记录 state.currentRole/currentSince。",
+    "impact": "最坏单次等待从 8 小时压到角色上限，面板可直接显示「卡在 verifier 已 N 分钟」。",
+    "priority": "P1",
+    "evidence": "index.js:795; index.js:32"
+  },
+  {
+    "id": "C4",
+    "area": "03-执行",
+    "gap": "兄弟分支严格串行（await executeNode），独立产物的分支本可并行却只能按时间硬扛。",
+    "proposal": "仅当兄弟叶子都标 independent:true 且写路径不重叠时按并发上限 2 调度，steps 按 (nodeId,seq) 排序提交；默认并行度为 1。",
+    "impact": "显式独立时最多约 2× 加速，默认关闭时行为与现在完全一致。",
+    "priority": "P2",
+    "evidence": "index.js:1095"
+  },
+  {
+    "id": "C5",
+    "area": "03-执行",
+    "gap": "预算以「一次 spawn」为单位，planner JSON 与读几十个文件的 verifier 同价，成本近似严重失真。",
+    "proposal": "按角色记 byRole 次数与 elapsedMs（后续拿到 token 用量再补），先记账不改闸门，为按角色权重与模型路由留数据。",
+    "impact": "usage 结构含四角色分项与耗时，可回答「贵在哪一类调用」。",
+    "priority": "P1",
+    "evidence": "index.js:782; index.js:1112"
+  },
+  {
+    "id": "D1",
+    "area": "04-验证",
+    "gap": "文档承诺「无 VERDICT 即失败」，代码却在无 VERDICT 时用末 300 字符关键词兜底判 PASS，同一输出会因末尾措辞翻判。",
+    "proposal": "删除末段兜底，或移到默认关闭的 lenientVerdict 之后（命中必须 addWarning）；同步文档并把 verdict 用例改为「无 VERDICT → FAIL」，新增否定/劝导句用例。",
+    "impact": "消除判定翻转；回归用例从 11 条扩到 ≥15 条，判定口径变成可测函数。",
+    "priority": "P0",
+    "evidence": "docs/ARCHITECTURE.md:231; index.js:145; test/verdict.mjs:12"
+  },
+  {
+    "id": "D2",
+    "area": "04-验证",
+    "gap": "hard|命令真实执行只是 prompt 文本，宿主无法验证命令是否真跑过，verifier 可以读代码后声称跑过。",
+    "proposal": "要求 verifier 输出 EVIDENCE_JSON（cmd/exit/head），宿主解析并校验 code 类型至少一条 exit 0 且覆盖 leaf.verify 主命令；缺失即 FAIL 并记 warning。",
+    "impact": "hard 项从「prompt 请求」变成「解析器拒绝」，声称 PASS 但无证据 100% FAIL。",
+    "priority": "P1",
+    "evidence": "index.js:230; index.js:789"
+  },
+  {
+    "id": "D3",
+    "area": "04-验证",
+    "gap": "doc/data/research/design/manual 五类没有任何宿主可核对的硬门槛，全靠 LLM 文本。",
+    "proposal": "按类型加可机器核对门槛：doc 标题列表 + 无占位、data 可解析且字段匹配、research 的 SOURCES_JSON 非空、design/manual 强制 UNVERIFIED 列表。",
+    "impact": "非 code 类型首次拥有 ≥1 条宿主断言，research 抽查来源从无记录变为可追溯。",
+    "priority": "P1",
+    "evidence": "index.js:150; index.js:194"
+  },
+  {
+    "id": "D4",
+    "area": "04-验证",
+    "gap": "末段 300 字符关键词兜底对中文否定/劝导句不稳，窗口越短越依赖措辞。",
+    "proposal": "若保留兜底，只接受单行 VERDICT 变体 + 明确否定词白名单，禁止整段关键词匹配；命中时把窗口文本写入 step。",
+    "impact": "「建议后续通过 CI 补齐」这类句子在默认与 lenient 下都判 FAIL，误判面收敛。",
+    "priority": "P2",
+    "evidence": "index.js:145"
+  },
+  {
+    "id": "D5",
+    "area": "04-验证",
+    "gap": "leaf.verify 直接塞给 verifier，无质量门禁；planner 写出不可执行的 verify 时只能连跑 3 次失败。",
+    "proposal": "新增 lintVerify(leaf,type)：code 需含可执行命令样式、doc/data 需含产物路径，不合格标 verifyQuality='weak'，规划期走一次 replan。",
+    "impact": "坏契约叶子在规划期暴露并可统计，不必等 3 次全败。",
+    "priority": "P1",
+    "evidence": "index.js:1016"
+  },
+  {
+    "id": "E1",
+    "area": "05-修复",
+    "gap": "reflector 输出直接覆盖 feedback 且无空值回退，返回空串时下一次 executor 的「诊断建议」为空，重试等于盲试。",
+    "proposal": "feedback 改为 usable(reflector) || verifier 全文 || rubric 未通过项清单的三级回退，step 记 feedbackSource。",
+    "impact": "第 2、3 次尝试 100% 至少带一段失败证据，reflection 有效性首次可统计。",
+    "priority": "P1",
+    "evidence": "index.js:1052; index.js:999"
+  },
+  {
+    "id": "E2",
+    "area": "05-修复",
+    "gap": "第 2、3 次重试的 step label 都是「修复 <id>」，面板与轨迹无法区分第几次，也算不出平均几次通过。",
+    "proposal": "label 带 (n/maxAttempts)，step 增加 leafId/attempt/maxAttempts 字段，summary 增加 attemptsAvg。",
+    "impact": "重试可区分、可统计，本 run 平均尝试次数直接可读。",
+    "priority": "P1",
+    "evidence": "index.js:1001"
+  },
+  {
+    "id": "E3",
+    "area": "05-修复",
+    "gap": "重试循环只改实现、不修 leaf.verify；verify 命令不存在或路径写错时 3 次必然全败。",
+    "proposal": "verifier 可输出 VERIFY_INVALID:<原因>，宿主识别后调一次 planner 重写 verify（计入 usage，每叶最多 1 次），与 D5 的 weak 标记衔接。",
+    "impact": "坏契约叶子从「必然 3 次全败（≈8 次调用）」变为「1 次 replan + 至多 3 次重试」。",
+    "priority": "P1",
+    "evidence": "index.js:1016; index.js:994"
+  },
+  {
+    "id": "E4",
+    "area": "05-修复",
+    "gap": "maxAttempts 固定 3，叶子上限仍按 2 次/叶估算，两套成本模型叠加系统性低估预算。",
+    "proposal": "maxAttempts 可配；叶子上限按 costUpper=1+(maxAttempts-1)*2 与实测 EWMA 取下界；预算不足时优先保未开始叶子。",
+    "impact": "预算更接近真实，减少「最后一个叶子反复重试到预算耗尽」的浪费。",
+    "priority": "P1",
+    "evidence": "index.js:987; index.js:329"
+  },
+  {
+    "id": "E5",
+    "area": "05-修复",
+    "gap": "失败后无自动补救也无聚合出口，用户要逐叶翻详情找原因。",
+    "proposal": "run 收口写 state.summary={failed:[...],unfinishedCount,attemptsAvg,nextActions}，列表增加 failCount 与「复制失败汇总」，保持不自动 resume。",
+    "impact": "失败可一屏读完，长任务失败不再需要逐叶点开。",
+    "priority": "P2",
+    "evidence": "client.js:757; client.js:776"
+  },
+  {
+    "id": "F1",
+    "area": "06-预算与规模",
+    "gap": "无 state.usage，预算已用/剩余只能从 steps 条数估，面板与主 agent 都看不到。",
+    "proposal": "spawn 维护 usage 并落库，/state 与 /v2/runs 返回 usage 与 budget:{used,max,remaining}，与 C1 共用同一份计数。",
+    "impact": "预算从「事后数 steps」变成实时 N/90，可在耗尽前干预。",
+    "priority": "P1",
+    "evidence": "index.js:778; index.js:416"
+  },
+  {
+    "id": "F2",
+    "area": "06-预算与规模",
+    "gap": "四角色同权计价，planner JSON 与 verifier 重验证同价，预算与真实成本脱节。",
+    "proposal": "新增 ROLE_COST_WEIGHT（planner 1 / executor 2 / verifier 3 / reflector 1），与 calls 并行记录 cost，闸门仍用 calls。",
+    "impact": "成本有第二可比较维度，为按角色选模型留数据。",
+    "priority": "P1",
+    "evidence": "index.js:782; index.js:789"
+  },
+  {
+    "id": "F3",
+    "area": "06-预算与规模",
+    "gap": "无墙钟预算：durationMs 只用于列表展示，run 可跨多次 resume 无限拉长，唯一兜底是单次工具 8 小时。",
+    "proposal": "新增 maxRunWallClockMs（默认 2h），在 checkPaused 旁加 checkDeadline，命中按预算耗尽语义收 partial；累计 pausedMs 得到 activeMs。",
+    "impact": "run 从「可无限拉长」变为默认 2 小时上限，且能区分「慢」与「被暂停拖长」。",
+    "priority": "P1",
+    "evidence": "index.js:433; index.js:32"
+  },
+  {
+    "id": "F4",
+    "area": "06-预算与规模",
+    "gap": "容量估算固定 /2 且无启动前预估入口，调用方无法在接任务前判断规模。",
+    "proposal": "新增零调用的 estimateCapacity，按 acceptance 行数与类型系数给叶子数/每叶调用/总调用区间，/start 与工具返回带 estimate 与 overBudget warning。",
+    "impact": "启动前即可知道「这个任务大概 40–70 次」，规模任务不再只能撞 execution-budget。",
+    "priority": "P1",
+    "evidence": "index.js:329; index.js:59"
+  },
+  {
+    "id": "F5",
+    "area": "06-预算与规模",
+    "gap": "无会话级配额，同一会话 N 个 run 各持 90，规模任务无法统一限流。",
+    "proposal": "新增 Map<agentId,{activeRuns,callsToday,day}>，默认 maxActiveRuns=1、maxCallsPerDay=270，超限 409/429，按日期滚动清零。",
+    "impact": "会话级止损：默认单会话 1 个活跃 run、每日 270 次调用。",
+    "priority": "P2",
+    "evidence": "index.js:506; index.js:778"
+  },
+  {
+    "id": "H1",
+    "area": "07-状态与续跑",
+    "gap": "resume 无条件把状态置 executing，无租约/互斥；跨标签页或调度器重试可让两个 execute 循环共享同一 state。",
+    "proposal": "state.lease={token,ownerAgentId,acquiredAt,heartbeatAt}，resume 前 CAS 取租约（TTL 90s），持有期间 saveRuns 刷新心跳，结束/暂停清租约，重复 resume 返回 409。",
+    "impact": "并发 resume 的 spawn 从 2N 降到 N，steps 不再交错，成本与结论重新可信。",
+    "priority": "P0",
+    "evidence": "index.js:719; index.js:724"
+  },
+  {
+    "id": "H2",
+    "area": "07-状态与续跑",
+    "gap": "落盘直接 writeFileSync 覆盖，读盘失败/损坏在 catch 里静默忽略，半截 JSON 会导致历史 run 全丢且无提示。",
+    "proposal": "写同目录临时文件后 renameSync 原子替换并保留 .bak；解析失败把坏文件改名为 .corrupt-<ts>.json，/state 带 store.ok=false。",
+    "impact": "崩溃不再一次丢光，从「静默全丢」变为「原子替换 + .bak + .corrupt-* + 告警」。",
+    "priority": "P1",
+    "evidence": "index.js:106; index.js:79"
+  },
+  {
+    "id": "H3",
+    "area": "07-状态与续跑",
+    "gap": "run 无 schemaVersion，字段演进靠形状猜，迁移没有版本号与幂等标记。",
+    "proposal": "新增 RUN_SCHEMA_VERSION=2 与 migrateRun 版本链迁移（写 migratedFrom/migratedAt），版本高于当前时拒绝执行并明确报错。",
+    "impact": "旧 run 打不开从「靠形状猜」变为可定位问题，回滚与审计有版本依据。",
+    "priority": "P1",
+    "evidence": "index.js:742; index.js:823"
+  },
+  {
+    "id": "H4",
+    "area": "07-状态与续跑",
+    "gap": "续跑依赖活跃会话，且落盘只留 50 条，被裁掉或会话关闭后无法从面板续跑。",
+    "proposal": "新增 autoharness_resume 工具（runId 走同一 execute 路径），409 时面板展示可复制命令，被裁剪的 runId 返回 410 而非 404。",
+    "impact": "「会话关了但 run 还在」有正规出口，裁剪边界有明确错误码。",
+    "priority": "P1",
+    "evidence": "index.js:626; index.js:104; index.js:722"
+  },
+  {
+    "id": "H5",
+    "area": "07-状态与续跑",
+    "gap": "暂停只在叶子边界生效且没有 cancel 语义，只能等一整个叶子或杀进程。",
+    "proposal": "新增 POST /cancel 与 AH_CANCELLED，run 记 cancelled 终态 + warning，resume 默认拒绝 cancelled（需 force:true）。",
+    "impact": "用户能表达「这次不要了」，停与续语义分开。",
+    "priority": "P2",
+    "evidence": "index.js:804; index.js:598"
+  },
+  {
+    "id": "I1",
+    "area": "08-面板与交互",
+    "gap": "partial 在详情是「部分完成」，在列表分组/首页统计/行颜色却按 done 算，用户会得到相反结论。",
+    "proposal": "bucketOf 增加 partial 独立分组（warn 色），首页统计改为 {done,partial,failed} 三个数，行颜色对 partial 用 warn。",
+    "impact": "partial 不再被当成功，首页三个数字可与详情对账。",
+    "priority": "P1",
+    "evidence": "client.js:1632; client.js:1729; client.js:1773"
+  },
+  {
+    "id": "I2",
+    "area": "08-面板与交互",
+    "gap": "预算文案写死「最多 90 次子代理调用 / 1 小时」，与单次工具超时默认 8 小时冲突。",
+    "proposal": "接口返回 limits:{maxCalls,toolTimeoutMs}，面板从中派生文案，不再写死。",
+    "impact": "用户预期与真实超时一致，长任务不会因错误预期中途放弃或重复提交。",
+    "priority": "P2",
+    "evidence": "client.js:1107; index.js:32"
+  },
+  {
+    "id": "I3",
+    "area": "08-面板与交互",
+    "gap": "面板只有叶子百分比，看不到 90 次消耗与剩余，无法在耗尽前干预。",
+    "proposal": "详情进度卡增加「调用 N/90（x%）· 已用时长 · 第 N 次续跑」，数据来自 state.usage/budget，≥80% 变 warn 色。",
+    "impact": "预算与用量在面板实时可见，与 F1 同批交付。",
+    "priority": "P1",
+    "evidence": "client.js:1030; index.js:450"
+  },
+  {
+    "id": "I4",
+    "area": "08-面板与交互",
+    "gap": "进度条是 div.pbar>i 无语义角色，aria-live/role=status/aria-valuenow 计数均为 0。",
+    "proposal": "进度条加 role=progressbar 与 aria-valuenow/min/max，暂停成功与失败原因容器加 role=status + aria-live=polite。",
+    "impact": "关键异步状态可被屏幕阅读器播报，进度值可读。",
+    "priority": "P2",
+    "evidence": "client.js:1039"
+  },
+  {
+    "id": "I5",
+    "area": "08-面板与交互",
+    "gap": "每 2.5 s 拉全量 /state（含 steps/tree），长 run 状态大时卡顿；列表 50 条无筛选。",
+    "proposal": "/state 支持 since 增量或未变化返回 304，document.hidden 时暂停轮询，列表加状态/关键词前端筛选。",
+    "impact": "隐藏页零请求，长 run 重复传输大幅减少。",
+    "priority": "P2",
+    "evidence": "client.js:1450; index.js:416"
+  },
+  {
+    "id": "J1",
+    "area": "09-数据模型与测试",
+    "gap": "run/节点数据形状全靠约定，落盘与接口无 schema 校验，漂移只会在面板或迁移时炸。",
+    "proposal": "新增零依赖 lib/schema.mjs 导出 validateRun/validateNode，写入前与 /state 返回前校验，失败 addWarning('schema-invalid') 而不抛错。",
+    "impact": "数据形状从「约定」变「可验证」，落盘/接口漂移在写入时暴露。",
+    "priority": "P1",
+    "evidence": "index.js:742; index.js:106; lib/plan-tree.mjs:206"
+  },
+  {
+    "id": "J2",
+    "area": "09-数据模型与测试",
+    "gap": "集成测试的 startActivation 是手写桩，真实 DSH activation 的选项/返回结构变化不会被发现。",
+    "proposal": "把 startActivation 选项抽成 buildActivationOptions 纯函数并对八字段做单测；新增 contract-activation 测试，无真实运行时时明确 SKIP 而非伪造 PASS。",
+    "impact": "DSH 升级可预警，避免「线上起不来而测试全绿」。",
+    "priority": "P1",
+    "evidence": "test/integration-recursive.mjs:108; index.js:789"
+  },
+  {
+    "id": "J3",
+    "area": "09-数据模型与测试",
+    "gap": "六个 harness 都是自研 check/eq + 退出码，无标准 runner、无覆盖率、无快照。",
+    "proposal": "新测试统一用 node --test（旧 harness 保留），npm test 串两个入口，渐进迁移。",
+    "impact": "新测试获得用例隔离/过滤/TAP 输出，重构时能看出覆盖缺口。",
+    "priority": "P2",
+    "evidence": "package.json:36; test/verdict.mjs:94"
+  },
+  {
+    "id": "J4",
+    "area": "09-数据模型与测试",
+    "gap": "44 叶只断言执行数，不断言 state 体积、syncPlanState/saveRuns 耗时与面板渲染时间，规模退化无感知。",
+    "proposal": "新增 test/scale.mjs：200 叶树断言 syncPlanState<50ms、saveRuns<100ms、序列化体积<2MB，数字写进测试。",
+    "impact": "规模有基线，防止「功能对但越跑越卡」。",
+    "priority": "P2",
+    "evidence": "test/integration-recursive.mjs:415"
+  },
+  {
+    "id": "J5",
+    "area": "09-数据模型与测试",
+    "gap": "面板只有 vm 桩与静态视图，没有「列表→详情→暂停→继续」的真实浏览器点击流。",
+    "proposal": "用可选浏览器依赖跑一条真实点击流，断言请求序列与关键 DOM 文本，无依赖时 skip，产出截图到 test/out。",
+    "impact": "真实 DOM/布局/焦点下的暂停、续跑、折叠有回归。",
+    "priority": "P2",
+    "evidence": "test/panel-harness.mjs:1247; test/responsive-a11y.mjs:207"
+  },
+  {
+    "id": "K1",
+    "area": "10-自迭代闭环",
+    "gap": "工具参数只有 task/type/acceptance/cwd，无任务模板，同类任务每次重写验收、成功率不可比较。",
+    "proposal": "新增 templates/<id>.json（6 个内置）与 template/vars 参数，纯本地展开 0 次调用，显式参数覆盖模板、未知模板 400。",
+    "impact": "常见任务从「每次重写验收」降为一次选择，模板+版本可分组统计成功率。",
+    "priority": "P1",
+    "evidence": "index.js:664; index.js:668"
+  },
+  {
+    "id": "K2",
+    "area": "10-自迭代闭环",
+    "gap": "run 上没有 usage/metrics/attemptsTotal/retryRate 字段，无法回答「这版比上版强多少」。",
+    "proposal": "收口处写 state.metrics（calls/byRole/elapsedMs/leafTotal/leafDone/leafFail/attemptsTotal/retryRate/resumes），终态 run 追加一行 metrics.jsonl。",
+    "impact": "五个指标可比较，任何 prompt/拆解/预算改动都有前后对照。",
+    "priority": "P1",
+    "evidence": "index.js:742; index.js:1141"
+  },
+  {
+    "id": "K3",
+    "area": "10-自迭代闭环",
+    "gap": "反思只喂下一次 executor，不跨叶子、不跨 run 复用，同类失败反复重踩。",
+    "proposal": "失败叶子收口写 lessons.jsonl，planner/executor 只注入同类型 top-3 且总长 ≤600 字符，超长产生 prompt-truncated warning。",
+    "impact": "失败教训从「只喂下一次」变为跨 run 可查，且不会挤掉验收约束。",
+    "priority": "P2",
+    "evidence": "index.js:1049; index.js:1052"
+  },
+  {
+    "id": "K4",
+    "area": "10-自迭代闭环",
+    "gap": "npm test 只验证代码，不验证「给定任务集能否完成」，prompt/拆解改动无客观验收。",
+    "proposal": "新增 eval/tasks/*.json（≥10 个，覆盖 code/doc/data/research）与 eval/run.mjs 回放门禁（假 subagents，0 真实调用），阈值越界非 0 退出。",
+    "impact": "改动是否把任务集跑坏可在合并前判断，比人工抽查可靠。",
+    "priority": "P1",
+    "evidence": "package.json:36"
+  },
+  {
+    "id": "K5",
+    "area": "10-自迭代闭环",
+    "gap": "环间迭代完全人工，长任务失败后必须有人值守点继续。",
+    "proposal": "新增 autoResume:{maxRounds:2,onlyOn:'partial'}，默认 maxRounds=0；开启时只自动续跑失败叶子集，受 run 级预算约束并写 step。",
+    "impact": "夜间长任务可有界自动收敛，同时保留人工主动停的开关。",
+    "priority": "P2",
+    "evidence": "client.js:861; index.js:626"
+  }
+]
