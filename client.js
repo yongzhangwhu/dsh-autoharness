@@ -1143,7 +1143,7 @@ window.__ModuleLoader__.load({
                   h("span", { className: "dot", style: { background: g.dot, flex: "none" } }),
                   h("span", { style: { fontSize: 12.5, fontWeight: 600, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, r.task),
                   h("span", { style: { flex: "none" } }, runPill(r.status)),
-                  r.warningCount ? h("span", { className: "pill p-warn", style: { flex: "none" }, title: "告警 " + r.warningCount + " 条" }, "⚠ " + r.warningCount) : null,
+                  r.warningCount && r.status !== "done" ? h("span", { className: "pill p-warn", style: { flex: "none" }, title: "告警 " + r.warningCount + " 条" }, "⚠ " + r.warningCount) : null,
                   h("button", { className: "btn g", style: { padding: "2px 8px", fontSize: 12, flex: "none" }, onClick: function (e) { e.stopPropagation(); deleteRun(r.runId); } }, "删除")),
                 h("div", { className: "mono faint", style: { fontSize: 12 } }, (r.type || "code") + " · " + (r.planCount || 0) + " 增量 · " + (r.stepCount || 0) + " 步" + ((r.currentDisplay || r.current) ? " · 当前 " + (r.currentDisplay || r.current) : "") + " · " + fmtTime(r.createdAt)));
             }));

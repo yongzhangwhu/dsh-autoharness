@@ -115,6 +115,11 @@ check("启动后没有 planning / executing 残留", list.runs.every((r) => r.st
   list.runs.filter((r) => r.status === "planning" || r.status === "executing").map((r) => r.runId).join(","));
 check("列表接口返回 runs 数组", Array.isArray(list.runs) && list.runs.length === beforeRuns.length, list.runs.length + " 条");
 check("列表项含 current 字段", list.runs.every((r) => "current" in r));
+check("列表项含 currentDisplay 字段", list.runs.every((r) => "currentDisplay" in r));
+check("列表项含 warningCount 字段", list.runs.every((r) => "warningCount" in r));
+const liveRow = list.runs.find((r) => r.runId === "run-demo-live");
+check("currentDisplay 无 nodeId 映射时回退 current", !!liveRow && liveRow.currentDisplay === liveRow.current, liveRow ? liveRow.current + " -> " + liveRow.currentDisplay : "没有 run-demo-live");
+check("warningCount 为数字", list.runs.every((r) => typeof r.warningCount === "number"), list.runs.map((r) => r.runId + "=" + r.warningCount).join(","));
 check("列表项含 updatedAt 字段", list.runs.every((r) => "updatedAt" in r));
 check("列表按 createdAt 倒序", list.runs.every((r, i) => i === 0 || (list.runs[i - 1].createdAt || 0) >= (r.createdAt || 0)));
 

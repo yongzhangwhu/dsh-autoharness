@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import {
   DEFAULT_VERIFY,
+  budgetPendingSummary,
   buildChildren,
   decideNode,
   flattenLeaves,
@@ -15,6 +16,7 @@ import {
   panelPhasesFromTree,
   parseNodePlan,
   planTree,
+  previewIds,
   refreshTree,
   rollup,
 } from "../lib/plan-tree.mjs";
@@ -144,6 +146,38 @@ const parentA = { id: "P2", children: [] };
 const kidsB = buildChildren(parentA, [leafSpec("1", "g", "v"), leafSpec("2", "g", "v")]);
 eq("build: 嵌套子节点 id", kidsB.map((n) => n.id).join(","), "P2.1,P2.2");
 
+const injected = buildChildren({ id: "root", children: [] }, [
+  { title: "注入 overCap", goal: "g", verify: "v", leaf: true, overCap: true },
+]);
+eq("build: planner 不能注入 overCap", injected[0].overCap, false);
+
+// ---------- previewIds / budgetPendingSummary ----------
+
+const preview = previewIds(
+  Array.from({ length: 15 }, (_, i) => "P" + (i + 1)),
+  10
+);
+eq("preview: 只列前 10 个", preview.shown.length, 10);
+check("preview: 带等 N 个", preview.text.indexOf("等 15 个") >= 0, preview.text);
+check("preview: 不列第 11 个 id", preview.text.indexOf("P11") < 0, preview.text);
+
+{
+  const tree = {
+    id: "root",
+    leaf: false,
+    children: [
+      { id: "P1", leaf: true, status: "pending", overCap: true, children: [] },
+      { id: "P2", leaf: true, status: "pending", overCap: true, children: [] },
+      { id: "P3", leaf: true, status: "pending", overCap: false, children: [] },
+      { id: "P4", leaf: true, status: "done", overCap: false, children: [] },
+    ],
+  };
+  const summary = budgetPendingSummary(tree);
+  eq("预算统计: 非超限 pending", summary.pending, 1);
+  eq("预算统计: 超限 pending 单列", summary.overCap, 2);
+  eq("预算统计: 总数", summary.total, 3);
+}
+
 // ---------- rollup / flattenLeaves ----------
 
 function branch(id, statuses) {
@@ -231,6 +265,7 @@ eq("迁移: 叶子保留 verify", legacyNoInc.children[0].verify, "产物存在"
   eq("planTree: spawn 角色是 planner", spawn.calls[0].role, "planner");
   check("planTree: prompt 带当前节点目标", spawn.calls[0].prompt.indexOf("整体任务") >= 0);
   eq("planTree: 6 个子项全收", root.children.length, 6);
+  eq("planTree: 返回规划调用数", root.planCalls, 1);
   eq("planTree: root 不是叶子", root.leaf, false);
   eq("planTree: 叶子直接成为叶子", root.children.every((n) => n.leaf), true);
   eq("planTree: 面板用 increments 由叶子派生", root.increments.length, 6);

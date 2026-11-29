@@ -17,6 +17,8 @@ import {
   refreshTree,
   flattenLeaves,
   rollup,
+  previewIds,
+  budgetPendingSummary,
 } from "./lib/plan-tree.mjs";
 
 export const name = "dsh-autoharness";
@@ -25,7 +27,8 @@ export const inject = ["tools", "webServer", "agents"];
 var STORE_KEY = "__dsh_autoharness_store__";
 var RUNS_FILE = path.join(os.homedir(), ".dsh", "autoharness-runs.json");
 
-// 预算只在这一处定义：规划最多用 40%，剩下的大致按每个叶子 2 次调用估算叶子上限。
+// 预算只在这一处定义：规划最多用 40%，剩下的大致按每个叶子 2 次调用估算。
+// MAX_LEAVES 只是规划期粗上限；规划结束后用 applyFinalLeafCap 按实际 planCalls 重算最终上限。
 var MAX_CALLS = 90;
 var MAX_DEPTH = 5;
 var PLAN_BUDGET = Math.floor(MAX_CALLS * 0.4);
@@ -294,6 +297,26 @@ function displayCurrentId(run) {
     }
   }
   return current;
+}
+
+// 规划结束后按「剩余调用预算 / 每叶子约 2 次」算最终叶子上限。
+// planTree 传入的 maxLeaves 只是规划期粗上限；最终以这里为准（只放宽/收紧标记，不丢叶子）。
+function applyFinalLeafCap(root, planCalls) {
+  var cap = Math.max(1, Math.floor((MAX_CALLS - planCalls) / 2));
+  var leaves = flattenLeaves(root);
+  var over = [];
+  leaves.forEach(function (leaf, i) {
+    if (i + 1 > cap) {
+      if (leaf.status !== "done") {
+        leaf.overCap = true;
+        leaf.status = "pending";
+        over.push(leaf);
+      }
+    } else if (leaf.overCap) {
+      leaf.overCap = false;
+    }
+  });
+  return { cap: cap, over: over };
 }
 
 export function apply(ctx) {
@@ -676,7 +699,7 @@ export function apply(ctx) {
                 "【目标】" + node.goal,
                 "【节点验收】" + (node.verify || "（未给出）"),
                 "【当前深度】" + depth + " / " + info.maxDepth + "；规划调用 " + info.planCalls + " / " + info.planBudget,
-                "【叶子估算上限】本任务叶子估算上限 " + info.maxLeaves + "；到上限停止拆，剩余保留 pending（本轮不执行，resume 再跑）。",
+                "【叶子估算上限】规划期粗上限 " + info.maxLeaves + "（最终上限会在规划结束后按剩余预算重算）；到粗上限停止拆，剩余保留 pending（本轮不执行，resume 再跑）。",
                 "",
                 "【拆解规则】",
                 "1. 只输出一个 JSON 对象；不要解释、不要 Markdown 代码围栏。",
@@ -761,6 +784,31 @@ export function apply(ctx) {
               },
             });
             state.planningComplete = true;
+            // 最终叶子上限按实际规划调用数重算；粗上限只用于规划期停止下钻。
+            var finalCap = applyFinalLeafCap(state.tree, state.tree.planCalls || 0);
+            state.finalLeafCap = finalCap.cap;
+            state.warnings = (state.warnings || []).filter(function (w) { return w.kind !== "leaf-cap"; });
+            state.steps = (state.steps || []).filter(function (s) {
+              return !(s.agent === "planner" && /^叶子超限 /.test(String(s.label || "")));
+            });
+            if (finalCap.over.length) {
+              addWarning(
+                state,
+                "leaf-cap",
+                "最终叶子上限 " +
+                  finalCap.cap +
+                  "（按剩余预算重算）：" +
+                  finalCap.over.length +
+                  " 个叶子保留 pending，本轮不执行，resume 会继续",
+                { maxLeaves: finalCap.cap, overCapLeaves: finalCap.over.length }
+              );
+              state.steps.push({
+                agent: "planner",
+                label: "最终叶子上限",
+                status: "done",
+                detail: finalCap.cap + " 个；超出 " + finalCap.over.length + " 个保留 pending",
+              });
+            }
           }
           syncPlanState(state);
           saveRuns();
@@ -888,12 +936,18 @@ export function apply(ctx) {
           // 执行期预算耗尽不是 run error：没跑到的叶子标 pending，run 按 partial 收尾。
           budgetExhausted = true;
           settleAfterBudget(state.tree);
-          var pendingLeaves = flattenLeaves(state.tree).filter(function (leaf) { return leaf.status === "pending"; });
+          // overCap 叶子本轮本来就不执行，不能算进「预算耗尽欠下的 pending」。
+          var budgetPending = budgetPendingSummary(state.tree);
           addWarning(
             state,
             "execution-budget",
-            "子代理调用预算耗尽（" + budget + " / " + MAX_CALLS + "）：" + pendingLeaves.length + " 个叶子保留为 pending，可 resume 继续",
-            { totalCalls: budget, maxCalls: MAX_CALLS, pendingLeaves: pendingLeaves.length }
+            "子代理调用预算耗尽（" +
+              budget + " / " + MAX_CALLS + "）：" +
+              budgetPending.pending +
+              " 个叶子保留为 pending" +
+              (budgetPending.overCap ? "（另有 " + budgetPending.overCap + " 个超限叶子 pending，见 leaf-cap-skipped）" : "") +
+              "，可 resume 继续",
+            { totalCalls: budget, maxCalls: MAX_CALLS, pendingLeaves: budgetPending.pending, overCapLeaves: budgetPending.overCap }
           );
           state.steps.push({
             agent: "executor",
@@ -905,17 +959,19 @@ export function apply(ctx) {
         syncPlanState(state);
         var skippedOverCap = overCapPendingLeaves(state.tree);
         if (skippedOverCap.length) {
+          var skippedIds = skippedOverCap.map(function (leaf) { return leaf.id; });
+          var skippedPreview = previewIds(skippedIds, 10);
           addWarning(
             state,
             "leaf-cap-skipped",
             "本轮执行跳过 " + skippedOverCap.length + " 个超过叶子估算上限的叶子；它们保持 pending，resume 会重新给预算再执行",
-            { skippedLeaves: skippedOverCap.map(function (leaf) { return leaf.id; }) }
+            { skippedCount: skippedOverCap.length, skippedLeaves: skippedPreview.shown }
           );
           state.steps.push({
             agent: "planner",
             label: "跳过超限叶子",
             status: "done",
-            detail: skippedOverCap.length + " 个叶子（" + skippedOverCap.map(function (leaf) { return leaf.id; }).join("、") + "）保持 pending，resume 后执行",
+            detail: skippedPreview.text + "；保持 pending，resume 后执行",
           });
         }
         state.current = null;
@@ -961,7 +1017,7 @@ export function apply(ctx) {
           "执行闭环：叶子按数组顺序串行 → executor 实现 → verifier 独立验证（code 跑测试/doc 查结构/research 查来源/data 校验格式/design 查视觉/manual 尽力判定）→ 失败 reflector 反思并修复重试（最多 3 次）。失败分支不阻塞兄弟分支；子节点状态上卷到父节点（全 done → done，部分完成 → partial，全失败 → fail）。",
           "状态口径：节点有 done / partial / fail / pending；run 级只有 done / partial（全失败或预算耗尽也是 partial），不会把整轮 run 标成 fail；预算耗尽时剩余叶子保留为 pending 并记 warning。",
           "上下文最小化：planner 每次只看整体任务 + 当前节点；executor/verifier 只看叶子目标与验收，不传整棵计划树。",
-          "预算：总子代理调用 90 次，最大深度 5 层；规划最多用 40%（36 次），并据剩余预算估算叶子上限约 27 个。到限时把当前节点当作叶子继续规划，不丢内容；planner 给多少子项就收多少，不截断（>8 个或叶子超估算上限都会记 warning）。超过叶子上限的叶子标 overCap/ pending，本轮不执行，run 结束为 partial；resume 会重置预算、清除 overCap 后继续执行它们。",
+          "预算：总子代理调用 90 次，最大深度 5 层；规划最多用 40%（36 次），规划期粗上限约 27 个叶子。规划结束后按实际调用数重算最终上限 max(1, floor((90-规划调用数)/2))（最高 45），所以规划只花 1 次时 28 叶可以一轮跑完。到限时把当前节点当作叶子继续规划，不丢内容；planner 给多少子项就收多少，不截断（>8 个或叶子超最终上限都会记 warning）。超过最终上限的叶子标 overCap/ pending，本轮不执行，run 结束为 partial；resume 会重置预算、清除 overCap 后继续执行它们。",
           "支持 cwd 指定子代理工作目录（用于改造外部项目）；支持 resume 传已有 runId 续跑，跳过已完成子树，旧格式 run 会自动迁移后继续。",
           "何时用：任务复杂、可递归拆解、需要客观验收（跑测试、查产出）。何时不用：一句话能答完的、纯聊天、不需要验证的。",
         ].join("\n"),

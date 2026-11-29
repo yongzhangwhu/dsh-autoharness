@@ -147,9 +147,11 @@ grow(node, depth):
 `parseNodePlan` tolerates code fences, surrounding prose, a root array, and field aliases
 (`goal|objective|title`, `verify|accept|acceptance`, `leaf|isLeaf|splittable`,
 `children|subtasks|items|increments|phases`). Child IDs are path-based and deterministic.
-`maxLeaves` is `(90 - 36) / 2 = 27`; when planner output exceeds it, the extra leaves are
-kept with `overCap: true` and `status: "pending"` and a `leafcap` warning is recorded.
-They are **not executed in this run** (the run ends `partial` with a `leaf-cap-skipped`
+Planning uses a coarse `maxLeaves = (90 - 36) / 2 = 27` only to stop drilling. After
+`planTree` returns, the host recomputes the final cap from the calls actually used:
+`max(1, floor((90 - planCalls) / 2))` (up to 45). Leaves above the final cap are kept
+with `overCap: true` and `status: "pending"` and a `leafcap` warning is recorded. They
+are **not executed in this run** (the run ends `partial` with a `leaf-cap-skipped`
 warning); `resume` clears `overCap` and executes them with a fresh budget. Nothing is
 dropped or truncated.
 
@@ -178,14 +180,17 @@ and awaited through `act.result`. Because `delivery` is `caller`, the loop owns 
 await and does not depend on parent-agent notifications.
 
 A run is limited to **90 subagent calls** (`MAX_CALLS`), shared by planning and execution.
-Planning may use at most **36** calls (40%) and stops at depth **5**; the leaf cap is
-estimated as `(90 - 36) / 2 = 27` leaves. When the planning budget/leaf cap is reached,
-the current node becomes a leaf (goal/verify preserved); leaves above `maxLeaves` get
-`overCap: true`, stay `pending`, and are skipped in this run (warning), so the run ends
-`partial`; `resume` gives a fresh budget and clears `overCap`. When the **execution**
-budget runs out mid-run, the budget error is caught: already-finished leaves keep their
-status, remaining leaves are marked `pending`, and the run ends as `partial` with an
-`execution-budget` warning instead of `error`.
+Planning may use at most **36** calls (40%) and stops at depth **5**; the planning-time
+coarse leaf cap is `(90 - 36) / 2 = 27`. After planning, the host recomputes the final
+cap as `max(1, floor((90 - planCalls) / 2))`, so a tree planned with 1 call can execute
+up to 44/45 leaves in one run. When the final cap is exceeded, the current node becomes a
+leaf (goal/verify preserved); leaves above the final cap get `overCap: true`, stay
+`pending`, and are skipped in this run (warning), so the run ends `partial`; `resume`
+gives a fresh budget and clears `overCap`. When the **execution** budget runs out mid-run,
+the budget error is caught: already-finished leaves keep their status, remaining
+non-over-cap leaves are marked `pending`, and the run ends as `partial` with an
+`execution-budget` warning instead of `error` (the over-cap leaves are counted separately
+so they are not double-counted).
 The tool timeout is one hour, and `resume` exists for the cases where even that is not enough.
 
 ### Verification strategies

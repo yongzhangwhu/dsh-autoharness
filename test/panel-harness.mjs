@@ -149,6 +149,7 @@ const treeRun = {
     { agent: "verifier", label: "验证 P1", status: "done", detail: "VERDICT: PASS" },
   ],
   tree: treeRoot,
+  warnings: [{ kind: "leaf-cap", message: "历史运行留下的告警" }],
 };
 RUNS.push({
   runId: treeRun.runId,
@@ -159,6 +160,7 @@ RUNS.push({
   createdAt: treeRun.createdAt,
   planCount: 1,
   stepCount: 3,
+  warningCount: treeRun.warnings.length,
 });
 
 const treeLiveRoot = {
@@ -196,6 +198,8 @@ const treeLiveRun = {
   warnings: [
     { kind: "leaf-cap", message: "叶子超限：1 个叶子保持 pending" },
     { kind: "leaf-cap-skipped", message: "本轮执行跳过超限叶子" },
+    { kind: "many-children", message: "planner 给出 9 个子节点" },
+    { kind: "execution-budget", message: "第四条第告警用于测试折叠" },
   ],
   tree: treeLiveRoot,
 };
@@ -210,6 +214,22 @@ const runningRun = {
   plan: [],
   phases: [],
   steps: [],
+};
+const partialWarnRun = {
+  runId: "run-partial-warn-1",
+  task: "部分完成告警任务",
+  type: "code",
+  acceptance: "",
+  status: "partial",
+  phase: "done",
+  createdAt: 1795938700000,
+  plan: [{ id: "P1", goal: "半成品", verify: "检查", status: "fail" }],
+  phases: [],
+  steps: [],
+  warnings: [
+    { kind: "execution-budget", message: "预算耗尽" },
+    { kind: "leaf-cap", message: "叶子超限" },
+  ],
 };
 
 RUNS.push({
@@ -235,6 +255,17 @@ RUNS.push({
   planCount: 0,
   stepCount: 0,
 });
+RUNS.push({
+  runId: partialWarnRun.runId,
+  task: partialWarnRun.task,
+  type: partialWarnRun.type,
+  status: partialWarnRun.status,
+  phase: partialWarnRun.phase,
+  createdAt: partialWarnRun.createdAt,
+  planCount: 1,
+  stepCount: 0,
+  warningCount: partialWarnRun.warnings.length,
+});
 
 let stateMap = new Map([
   [liveRun.runId, liveRun],
@@ -244,6 +275,7 @@ let stateMap = new Map([
   [treeRun.runId, treeRun],
   [treeLiveRun.runId, treeLiveRun],
   [runningRun.runId, runningRun],
+  [partialWarnRun.runId, partialWarnRun],
 ]);
 
 // AH_RUNS=<autoharness-runs.json> 时改用真实历史数据跑一遍（覆盖老格式：没有 phases 的 run）
@@ -544,7 +576,10 @@ async function main() {
     const liveTreeCard = cardByText("递归树进行中任务");
     const liveTreeText = liveTreeCard ? textOf(liveTreeCard) : "";
     check("列表卡用展示 current（P1-A1）", liveTreeText.indexOf("当前 P1-A1") >= 0, liveTreeText.replace(/\s+/g, " ").slice(0, 160));
-    check("列表卡显示 warnings 角标", liveTreeText.indexOf("⚠ 2") >= 0, liveTreeText.replace(/\s+/g, " ").slice(0, 160));
+    check("列表卡显示 warnings 角标", liveTreeText.indexOf("⚠ 4") >= 0, liveTreeText.replace(/\s+/g, " ").slice(0, 160));
+    const partialCard = cardByText("部分完成告警任务");
+    const partialText = partialCard ? textOf(partialCard) : "";
+    check("partial + warnings 显示角标", !!partialCard && partialText.indexOf("⚠ 2") >= 0, partialText.replace(/\s+/g, " ").slice(0, 120));
     const errCard = cardByText("技术选型笔记");
     check("失败任务卡可点击", !!errCard);
     if (errCard) {
@@ -560,6 +595,7 @@ async function main() {
   if (backTree) { backTree.props.onClick(); await settle(); }
   const treeCard = cardByText("递归树单叶子");
   check("树形 state 任务卡可点击", !!treeCard);
+  check("done + warnings 不显示列表角标", !!treeCard && textOf(treeCard).indexOf("⚠") < 0, treeCard ? textOf(treeCard).replace(/\s+/g, " ").slice(0, 120) : "");
   if (treeCard) {
     treeCard.props.onClick();
     await settle();
@@ -587,8 +623,9 @@ async function main() {
       await settle();
       let lt = textOf(tree);
       check("详情当前增量用展示 id", lt.indexOf("当前增量 · P1-A1") >= 0, lt.slice(0, 200).replace(/\s+/g, " "));
-      check("详情展示 warnings 条数", lt.indexOf("告警 · 2 条") >= 0, lt.slice(0, 220).replace(/\s+/g, " "));
+      check("详情展示 warnings 条数", lt.indexOf("告警 · 4 条") >= 0, lt.slice(0, 220).replace(/\s+/g, " "));
       check("详情展示 warnings 内容", lt.indexOf("叶子超限") >= 0 && lt.indexOf("本轮执行跳过超限叶子") >= 0);
+      check("warnings 超过 3 条时折叠提示", lt.indexOf("还有 1 条，见 /state") >= 0, lt.slice(0, 260).replace(/\s+/g, " "));
       const livePlanTab = buttonByText("计划");
       if (livePlanTab) { livePlanTab.props.onClick(); await settle(); }
       const selectedRows = findAll(tree, (n) => n.props && String(n.props.className || "").indexOf("trow") >= 0 && String(n.props.className || "").indexOf("sel") >= 0);
@@ -608,6 +645,13 @@ async function main() {
       lt = textOf(tree);
       check("点导图节点后链路含执行/验证", lt.indexOf("执行链路") >= 0 && lt.indexOf("执行 P1") >= 0 && lt.indexOf("验证 P1") >= 0,
         lt.slice(-400).replace(/\s+/g, " "));
+
+      // 首页 live 卡：当前增量同样用展示 id
+      const homeBtn = buttonByText("首页");
+      if (homeBtn) { homeBtn.props.onClick(); await settle(); }
+      const homeText = textOf(tree);
+      check("首页 live 卡展示 current 的展示 id", homeText.indexOf("递归树进行中任务") >= 0 && homeText.indexOf("当前增量 · P1-A1") >= 0,
+        homeText.slice(0, 220).replace(/\s+/g, " "));
     }
   }
 

@@ -120,7 +120,7 @@ run status    = done | partial（run 级不会标 fail）
 
 - 循环在宿主代码里（`index.js`），不靠模型自由发挥，是确定性的。
 - 每个角色都是**全新子代理**（`startActivation` + `delivery: "caller"`），上一轮的上下文不会污染下一轮。
-- 规划与执行共享 90 次子代理调用预算：规划最多 36 次（40%），最大深度 5，叶子估算上限 `(90 - 36) / 2 = 27`。超过上限的叶子标 `overCap` 并保持 `pending`，**本轮不执行**，run 以 `partial` 结束并记 warning；`resume` 会使用新预算、清除 `overCap` 后执行它们。若执行阶段仍然耗尽预算，剩余叶子保留 `pending`，run 以 `partial` 结束并记 `execution-budget` warning，而不是整轮报错。
+- 规划与执行共享 90 次子代理调用预算：规划最多 36 次（40%），最大深度 5，**规划期粗上限**为 `(90 - 36) / 2 = 27`。规划结束后再按实际调用数重算最终上限：`max(1, floor((90 - 规划调用数) / 2))`（最高 45），所以规划只花 1 次时 28 个叶子可以一轮跑完。超过最终上限的叶子标 `overCap` 并保持 `pending`，**本轮不执行**，run 以 `partial` 结束并记 warning；`resume` 会使用新预算、清除 `overCap` 后执行它们。若执行阶段仍然耗尽预算，剩余的非超限叶子保留 `pending`，run 以 `partial` 结束并记 `execution-budget` warning，而不是整轮报错。
 - planner 给多少子项就收多少：6 个就是 6 个；超过 8 个或叶子超上限只记 warning，多出的叶子带 `overCap` 保留 `pending`，不静默丢弃。
 - 关键步骤都会写盘（包括每次 split），这也是 `resume` 能工作的原因；带 `phases[].increments` 的旧 run 会在续跑时迁移成叶子 children。
 

@@ -234,7 +234,7 @@ try {
   eq("场景1: planner 调用 3 次", plannerPrompts.length, 3);
   check("场景1: 第一次 prompt 是整体任务", plannerPrompts[0].indexOf("递归任务一") >= 0);
   check("场景1: 后续 prompt 带当前节点 id", plannerPrompts[1].indexOf("P1") >= 0);
-  check("场景1: planner prompt 带叶子估算上限", plannerPrompts[0].indexOf("叶子估算上限 27") >= 0, "prompt 缺少 maxLeaves");
+  check("场景1: planner prompt 带叶子估算上限", plannerPrompts[0].indexOf("规划期粗上限 27") >= 0, "prompt 缺少 maxLeaves");
   eq("场景1: status done", r.status, "done");
   eq("场景1: 顶层 phases 2 个", r.phases.length, 2);
   eq("场景1: 嵌套 children 结构", ids(r.phases[0].children), "P1.1,P1.2");
@@ -383,21 +383,22 @@ try {
   const r = await run({ task: "叶子超限任务", type: "code" });
   eq("场景6a: run 状态 partial", r.status, "partial");
   eq("场景6a: 50 个叶子全部保留", r.plan.length, 50);
-  eq("场景6a: 本轮实际执行不超过叶子上限", execCalls.length, 27);
-  eq("场景6a: 超限叶子保持 pending", r.plan.filter((x) => x.status === "pending").length, 23);
+  eq("场景6a: 本轮实际执行不超过动态上限", execCalls.length, 44);
+  eq("场景6a: 超限叶子保持 pending", r.plan.filter((x) => x.status === "pending").length, 6);
   check("场景6a: 工具返回 warningCount", r.warningCount >= 1, "warningCount=" + r.warningCount);
   check("场景6a: steps 记录跳过超限叶子", r.steps.some((s) => s.label === "跳过超限叶子"));
   const persisted = JSON.parse((await routeGet("/autoharness/api/state", "/autoharness/api/state?run=" + r.runId)).body);
+  eq("场景6a: 最终上限按规划调用数重算", persisted.finalLeafCap, 44);
   const treeLeaves = [];
   (function walk(n) { if (!n) return; if (n.leaf || !(n.children || []).length) treeLeaves.push(n); else n.children.forEach(walk); })(persisted.tree);
   const overCapLeaves = treeLeaves.filter((leaf) => leaf.overCap);
-  eq("场景6a: 超限叶子带 overCap 标记", overCapLeaves.length, 23);
+  eq("场景6a: 超限叶子带 overCap 标记", overCapLeaves.length, 6);
   eq("场景6a: 超限叶子都还是 pending", overCapLeaves.every((leaf) => leaf.status === "pending"), true);
   const kinds = (persisted.warnings || []).map((w) => w.kind);
   check("场景6a: warnings 含 leaf-cap", kinds.indexOf("leaf-cap") >= 0, kinds.join(","));
   check("场景6a: warnings 含 leaf-cap-skipped", kinds.indexOf("leaf-cap-skipped") >= 0, kinds.join(","));
 
-  // resume：新预算清除 overCap，不重新规划，执行剩下 23 个 pending 叶子
+  // resume：新预算清除 overCap，不重新规划，执行剩下 6 个 pending 叶子
   plannerScript = [];
   plannerPrompts = [];
   execCalls = [];
@@ -407,7 +408,7 @@ try {
   const resumed = await run({ resume: r.runId });
   eq("场景6a: resume 不重新规划", plannerPrompts.length, 0);
   eq("场景6a: resume 后完成", resumed.status, "done");
-  eq("场景6a: resume 执行剩余 23 个叶子", execCalls.length, 23);
+  eq("场景6a: resume 执行剩余 6 个叶子", execCalls.length, 6);
   eq("场景6a: resume 后所有叶子 done", resumed.plan.every((x) => x.status === "done"), true);
 }
 
@@ -438,6 +439,81 @@ try {
   const kinds = (persisted.warnings || []).map((w) => w.kind);
   check("场景6b: warnings 含 execution-budget", kinds.indexOf("execution-budget") >= 0, kinds.join(","));
   eq("场景6b: 树根状态 partial", persisted.tree.status, "partial");
+}
+
+// ---------- 场景 6c：动态上限放宽，28 叶一次跑完（不需要额外 resume） ----------
+{
+  const twentyEight = {
+    leaf: false,
+    children: Array.from({ length: 28 }, (_, i) => ({
+      title: "叶子 " + (i + 1),
+      goal: "目标 " + (i + 1),
+      verify: "验收 " + (i + 1),
+      leaf: true,
+    })),
+  };
+  plannerScript = [JSON.stringify(twentyEight)];
+  plannerPrompts = [];
+  execCalls = [];
+  verifyCalls = [];
+  reflectCalls = [];
+  verifierPass = () => true;
+  const r = await run({ task: "28 叶一次跑完", type: "code" });
+  eq("场景6c: 28 叶一次跑完", r.status, "done");
+  eq("场景6c: 28 个叶子全部执行", execCalls.length, 28);
+  eq("场景6c: 28 个叶子全部 done", r.plan.every((x) => x.status === "done"), true);
+  const persisted = JSON.parse((await routeGet("/autoharness/api/state", "/autoharness/api/state?run=" + r.runId)).body);
+  eq("场景6c: 动态上限按 1 次规划重算", persisted.finalLeafCap, 44);
+  const kinds = (persisted.warnings || []).map((w) => w.kind);
+  check("场景6c: 动态上限内不产生 leaf-cap 告警", kinds.indexOf("leaf-cap") < 0, kinds.join(","));
+}
+
+// ---------- 场景 6d：超限 + 预算耗尽同时出现，pending 不重复计数；超限 step 只列前 10 个 ----------
+{
+  const split = JSON.stringify({
+    leaf: false,
+    children: [
+      { title: "L", goal: "L 目标", leaf: false },
+      { title: "R", goal: "R 目标", leaf: false },
+    ],
+  });
+  const fifty = {
+    leaf: false,
+    children: Array.from({ length: 50 }, (_, i) => ({
+      title: "混合叶子 " + (i + 1),
+      goal: "混合目标 " + (i + 1),
+      verify: "混合验收 " + (i + 1),
+      leaf: true,
+    })),
+  };
+  // 10 次二分下钻 + 第 11 次返回 50 叶：动态 cap = floor((90 - 11) / 2) = 39
+  plannerScript = Array.from({ length: 10 }, () => split).concat([JSON.stringify(fifty)]);
+  plannerPrompts = [];
+  execCalls = [];
+  verifyCalls = [];
+  reflectCalls = [];
+  verifierPass = () => false;
+  const r = await run({ task: "超限与预算同时耗尽", type: "code" });
+  eq("场景6d: run 状态 partial", r.status, "partial");
+  const persisted = JSON.parse((await routeGet("/autoharness/api/state", "/autoharness/api/state?run=" + r.runId)).body);
+  eq("场景6d: 规划调用数", persisted.tree.planCalls, 11);
+  eq("场景6d: 动态上限", persisted.finalLeafCap, 39);
+  const treeLeaves = [];
+  (function walk(n) { if (!n) return; if (n.leaf || !(n.children || []).length) treeLeaves.push(n); else n.children.forEach(walk); })(persisted.tree);
+  const overCapLeaves = treeLeaves.filter((leaf) => leaf.overCap);
+  check("场景6d: 超限叶子超过 10 个", overCapLeaves.length > 10, "overCap=" + overCapLeaves.length);
+  const budgetWarning = (persisted.warnings || []).find((w) => w.kind === "execution-budget");
+  check("场景6d: 有 execution-budget 告警", !!budgetWarning);
+  const pendingLeaves = treeLeaves.filter((leaf) => leaf.status === "pending");
+  if (budgetWarning) {
+    eq("场景6d: 预算 pending 排除 overCap", budgetWarning.pendingLeaves, pendingLeaves.length - overCapLeaves.length);
+    eq("场景6d: 预算告警单列 overCap", budgetWarning.overCapLeaves, overCapLeaves.length);
+    check("场景6d: 两类 pending 不重复计数", budgetWarning.pendingLeaves + budgetWarning.overCapLeaves === pendingLeaves.length, JSON.stringify(budgetWarning));
+  }
+  const skipStep = r.steps.find((s) => s.label === "跳过超限叶子");
+  check("场景6d: 超限 step 只列前 10 个", !!skipStep && skipStep.detail.indexOf("等 " + overCapLeaves.length + " 个") >= 0, skipStep ? skipStep.detail : "缺少 step");
+  const skipWarning = (persisted.warnings || []).find((w) => w.kind === "leaf-cap-skipped");
+  check("场景6d: 超限 warning 只存前 10 个 id", !!skipWarning && skipWarning.skippedLeaves.length === 10, skipWarning ? String(skipWarning.skippedLeaves.length) : "缺少 warning");
 }
 
 // ---------- 场景 7：规划中途失败 → split 已落盘（半棵树可见、planningComplete=false） ----------
