@@ -12,7 +12,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 export const name = "dsh-autoharness";
-export const inject = ["tools", "webServer"];
+export const inject = ["tools", "webServer", "agents"];
 
 var STORE_KEY = "__dsh_autoharness_store__";
 var RUNS_FILE = path.join(os.homedir(), ".dsh", "autoharness-runs.json");
@@ -310,17 +310,24 @@ export function apply(ctx) {
     });
   }
   // 插件热重载时，会话 agent 已经存在，不会再有 agent/created：从注册表补种
-  try {
-    var agentRegistry = typeof ctx.get === "function" ? ctx.get("agents") : null;
-    if (agentRegistry && typeof agentRegistry.list === "function") {
-      agentRegistry.list().forEach(function (a) {
-        if (!a) return;
-        agentState.live.set(a.id, a);
-        if (topLevel(a) || !agentState.current) agentState.current = a;
-      });
+  function registryAgents() {
+    try {
+      var reg = typeof ctx.get === "function" ? ctx.get("agents") : null;
+      if (reg && typeof reg.list === "function") return reg.list();
+    } catch (e) {
+      /* 注册表不可用则退化为事件追踪 */
     }
-  } catch (e) {
-    /* 注册表不可用则退化为事件追踪 */
+    return [];
+  }
+  function currentAgent() {
+    if (agentState.current) return agentState.current;
+    var list = registryAgents();
+    for (var i = 0; i < list.length; i++) {
+      var a = list[i];
+      if (a && topLevel(a)) { agentState.current = a; return a; }
+    }
+    if (list.length) { agentState.current = list[0]; return list[0]; }
+    return null;
   }
 
   var webServer = ctx.get("webServer");
@@ -419,11 +426,12 @@ export function apply(ctx) {
               var d = JSON.parse(body || "{}");
               var task = String(d.task || "").trim();
               if (!task) return json(res, 400, { error: "task 不能为空" });
-              var agent = agentState.current;
+              var list = registryAgents();
+              var agent = currentAgent();
+              if (d.dryRun) return json(res, 200, { ok: true, dryRun: true, agents: list.length, agentId: agent ? agent.id : null });
               if (!agent || typeof agent.followup !== "function") {
-                return json(res, 409, { error: "没有活跃会话：请先在对话里发一条消息，再从面板提交" });
+                return json(res, 409, { error: "没有活跃会话：请先在对话里发一条消息，再从面板提交", agents: list.length });
               }
-              if (d.dryRun) return json(res, 200, { ok: true, dryRun: true, agentId: agent.id, task: task });
               var lines = ["用 AutoHarness 跑这个任务：", task, ""];
               if (d.type) lines.push("类型：" + d.type);
               if (d.acceptance) lines.push("验收标准：", String(d.acceptance));
