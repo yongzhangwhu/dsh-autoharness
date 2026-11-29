@@ -1,6 +1,14 @@
 // 面板无浏览器验收 harness：用最小 React 桩件加载 client.js 的 factory，
 // 用假 fetch + 手动计时器驱动 Panel，检查「选中任务后能不能看到任务信息」。
 //
+// P5 段：七类提示文案（空任务校验 / 409 无 agent / 网络错误 / 提交后等待与跳转 /
+// 删除确认 / 空列表占位 / 加载中占位）的字符串级断言，并断言触发条件不满足时
+// 这些提示不出现（不提交）。
+//
+// P7 段：fail / partial 夹具的详情要包含失败叶子 id、失败原因摘要、带 runId 的
+// 手动续跑提示，以及「复制 runId」按钮（aria-label + 文案 + 复制行为）；
+// 普通 done run 的详情不得出现续跑区块。
+//
 // 用法：node test/panel-harness.mjs
 // 退出码 0 = 全部断言通过。
 
@@ -8,7 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
-import { panelPhasesFromTree } from "../lib/plan-tree.mjs";
+import { panelPhasesFromTree, flattenLeaves } from "../lib/plan-tree.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const clientSrc = fs.readFileSync(path.join(here, "..", "client.js"), "utf8");
@@ -267,6 +275,242 @@ RUNS.push({
   warningCount: partialWarnRun.warnings.length,
 });
 
+// ---------- 进度夹具：running / partial / done 三种状态 ----------
+// 每条夹具都带完整的叶子数字：完成数、失败数、告警数、当前叶子 id、时长、百分比。
+// 列表卡读 /v1/runs 汇总字段（leafTotal / leafDone / leafFail / leafPercent /
+// durationMs / warningCount），详情读 /state 的 phases；两边的数字必须对得上。
+function progressFixture(spec) {
+  const root = {
+    id: "root",
+    children: spec.leaves.map((leaf) => ({
+      id: leaf.id,
+      title: leaf.goal,
+      goal: leaf.goal,
+      verify: leaf.verify || "检查 " + leaf.id,
+      leaf: true,
+      status: leaf.status,
+      children: [],
+      increments: [],
+      deps: [],
+    })),
+  };
+  const leaves = flattenLeaves(root);
+  const total = leaves.length;
+  const done = leaves.filter((x) => x.status === "done").length;
+  const fail = leaves.filter((x) => x.status === "fail").length;
+  const percent = total ? Math.round((done / total) * 100) : 0;
+  const run = {
+    runId: spec.runId,
+    task: spec.task,
+    type: "code",
+    acceptance: spec.acceptance || "每条叶子都有 verify",
+    status: spec.status,
+    phase: spec.phase,
+    createdAt: spec.createdAt,
+    updatedAt: spec.createdAt + spec.durationMs,
+    durationMs: spec.durationMs,
+    current: spec.current || null,
+    plan: leaves.map((x) => ({ id: x.id, goal: x.goal, verify: x.verify, status: x.status })),
+    phases: panelPhasesFromTree(root),
+    steps: spec.steps || [],
+    warnings: spec.warnings || [],
+    tree: root,
+  };
+  return {
+    run,
+    // /v1/runs 的列表项（宿主按叶子汇总，这里给同样的字段）
+    summary: {
+      runId: run.runId,
+      task: run.task,
+      type: run.type,
+      status: run.status,
+      phase: run.phase,
+      createdAt: run.createdAt,
+      updatedAt: run.updatedAt,
+      current: run.current,
+      currentDisplay: spec.currentDisplay || null,
+      planCount: total,
+      stepCount: run.steps.length,
+      warningCount: run.warnings.length,
+      leafTotal: total,
+      leafDone: done,
+      leafFail: fail,
+      leafPercent: percent,
+      durationMs: spec.durationMs,
+    },
+    // 期望值：列表与详情都要输出这一组
+    expected: {
+      done,
+      total,
+      fail,
+      percent,
+      warnings: (spec.warnings || []).length,
+      currentDisplay: spec.currentDisplay || null,
+      duration: spec.durationText,
+    },
+  };
+}
+
+const progressDoneFixture = progressFixture({
+  runId: "run-progress-done-1",
+  task: "进度夹具：已完成任务",
+  status: "done",
+  phase: "done",
+  createdAt: 1795938600000,
+  durationMs: 130000, // 2 分 10 秒
+  durationText: "2 分 10 秒",
+  leaves: [
+    { id: "P1", goal: "实现双倍函数", status: "done", verify: "node -e 'double(2)===4'" },
+    { id: "P2", goal: "补单元测试", status: "done", verify: "node test/double.mjs" },
+    { id: "P3", goal: "补 README 用法", status: "done", verify: "README 含用法小节" },
+  ],
+  steps: [
+    { agent: "planner", label: "拆解 3 个叶子", status: "done", detail: "3 个叶子" },
+    { agent: "executor", label: "执行 P1", status: "done", detail: "实现了 double" },
+    { agent: "verifier", label: "验证 P3", status: "done", detail: "VERDICT: PASS" },
+  ],
+  warnings: [{ kind: "leaf-cap", message: "完成后仍保留的历史告警" }],
+});
+
+const progressPartialFixture = progressFixture({
+  runId: "run-progress-partial-1",
+  task: "进度夹具：部分完成任务",
+  status: "partial",
+  phase: "done",
+  createdAt: 1795938500000,
+  durationMs: 185000, // 3 分 5 秒
+  durationText: "3 分 5 秒",
+  leaves: [
+    { id: "P1", goal: "梳理既有接口", status: "done", verify: "清单存在" },
+    { id: "P2", goal: "补齐缺失接口", status: "done", verify: "npm test 通过" },
+    { id: "P3", goal: "迁移旧字段", status: "fail", verify: "迁移脚本退出码 0" },
+    { id: "P4", goal: "补迁移文档", status: "pending", verify: "文档存在" },
+    { id: "P5", goal: "回归测试", status: "pending", verify: "npm test 全绿" },
+  ],
+  steps: [
+    { agent: "planner", label: "拆解 5 个叶子", status: "done", detail: "5 个叶子" },
+    { agent: "executor", label: "执行 P1", status: "done", detail: "出清单" },
+    { agent: "verifier", label: "验证 P3", status: "fail", detail: "迁移脚本报错" },
+  ],
+  warnings: [
+    { kind: "execution-budget", message: "预算耗尽：2 个叶子保留 pending" },
+    { kind: "leaf-cap", message: "叶子超限：1 个叶子本轮不执行" },
+  ],
+});
+
+const progressRunningFixture = progressFixture({
+  runId: "run-progress-running-1",
+  task: "进度夹具：运行中任务",
+  status: "running",
+  phase: "executing",
+  createdAt: 1795938400000,
+  durationMs: 65000, // 1 分 5 秒
+  durationText: "1 分 5 秒",
+  current: "P3",
+  currentDisplay: "P3-A1",
+  leaves: [
+    { id: "P1", goal: "读取现有配置", status: "done", verify: "配置快照存在" },
+    { id: "P2", goal: "写入新配置", status: "done", verify: "diff 只有目标字段" },
+    { id: "P3", goal: "校验配置生效", status: "running", verify: "服务返回新值" },
+    { id: "P4", goal: "写回滚预案", status: "pending", verify: "回滚脚本可执行" },
+  ],
+  steps: [
+    { agent: "planner", label: "拆解 4 个叶子", status: "done", detail: "4 个叶子" },
+    { agent: "executor", label: "执行 P1", status: "done", detail: "读到了配置" },
+    { agent: "executor", label: "执行 P2", status: "done", detail: "写入了新配置" },
+    { agent: "executor", label: "执行 P3", status: "running", detail: "正在校验配置" },
+  ],
+  warnings: [{ kind: "many-children", message: "planner 给出 4 个子节点" }],
+});
+
+const PROGRESS_FIXTURES = [progressDoneFixture, progressPartialFixture, progressRunningFixture];
+PROGRESS_FIXTURES.forEach((fx) => RUNS.push(fx.summary));
+
+// ---------- P7 夹具：失败 / 部分完成 / 普通完成 ----------
+// 失败叶子的 id、原因、反思建议都用同一组常量，断言里逐字比较，避免「随便出现
+// 一个失败卡片」就算过。failureReasonOf 取最后一次失败的「验证 <id>」detail，
+// 去掉「VERDICT: FAIL｜」前缀后就是失败原因摘要。
+const P7_FAIL_ID = "P7-A2";
+const P7_FAIL_REASON = "迁移脚本退出码 1，old_field 列未迁移";
+const P7_FAIL_SUGGESTION = "先补字段映射，再执行迁移脚本";
+const P7_VERDICT_DETAIL = "VERDICT: FAIL｜" + P7_FAIL_REASON;
+
+function p7ResumeHint(runId) {
+  return "在对话里说「续跑 " + runId + "」或「resume " + runId + "」，Agent 会调用 autoharness_run 并传 resume=\"" + runId + "\"：跳过已完成子树，只重跑失败和 pending 的叶子（新一轮预算，会清除 overCap 标记）。";
+}
+
+const p7FailFixture = progressFixture({
+  runId: "run-p7-fail-1",
+  task: "P7 夹具：失败任务",
+  status: "error",
+  phase: "done",
+  createdAt: 1795938300000,
+  durationMs: 95000, // 1 分 35 秒
+  durationText: "1 分 35 秒",
+  acceptance: "迁移脚本退出码 0",
+  leaves: [
+    { id: "P7-A1", goal: "读取旧字段清单", status: "done", verify: "清单存在" },
+    { id: P7_FAIL_ID, goal: "迁移 old_field 列", status: "fail", verify: "迁移脚本退出码 0" },
+  ],
+  steps: [
+    { agent: "planner", label: "拆解 2 个叶子", status: "done", detail: "2 个叶子" },
+    { agent: "executor", label: "执行 " + P7_FAIL_ID, status: "done", detail: "改了迁移脚本" },
+    { agent: "verifier", label: "验证 " + P7_FAIL_ID, status: "fail", verdict: "FAIL", detail: P7_VERDICT_DETAIL },
+    { agent: "reflector", label: "反思 " + P7_FAIL_ID, status: "done", detail: P7_FAIL_SUGGESTION },
+    { agent: "verifier", label: "放弃 " + P7_FAIL_ID, status: "fail", detail: "3 次尝试未通过" },
+  ],
+  warnings: [{ kind: "execution-budget", message: "预算耗尽：1 个叶子未能继续" }],
+});
+
+const p7PartialFixture = progressFixture({
+  runId: "run-p7-partial-1",
+  task: "P7 夹具：部分完成任务",
+  status: "partial",
+  phase: "done",
+  createdAt: 1795938200000,
+  durationMs: 185000, // 3 分 5 秒
+  durationText: "3 分 5 秒",
+  acceptance: "迁移脚本退出码 0 且文档齐全",
+  leaves: [
+    { id: "P7-B1", goal: "梳理既有接口", status: "done", verify: "清单存在" },
+    { id: "P7-B2", goal: "补齐缺失接口", status: "done", verify: "npm test 通过" },
+    { id: "P7-B3", goal: "迁移 old_field 列", status: "fail", verify: "迁移脚本退出码 0" },
+    { id: "P7-B4", goal: "补迁移文档", status: "pending", verify: "文档存在" },
+    { id: "P7-B5", goal: "回归测试", status: "pending", verify: "npm test 全绿" },
+  ],
+  steps: [
+    { agent: "planner", label: "拆解 5 个叶子", status: "done", detail: "5 个叶子" },
+    { agent: "executor", label: "执行 P7-B3", status: "done", detail: "改了迁移脚本" },
+    { agent: "verifier", label: "验证 P7-B3", status: "fail", verdict: "FAIL", detail: P7_VERDICT_DETAIL },
+    { agent: "reflector", label: "反思 P7-B3", status: "done", detail: P7_FAIL_SUGGESTION },
+  ],
+  warnings: [
+    { kind: "execution-budget", message: "预算耗尽：2 个叶子保留 pending" },
+    { kind: "leaf-cap", message: "叶子超限：1 个叶子本轮不执行" },
+  ],
+});
+
+const p7DoneFixture = progressFixture({
+  runId: "run-p7-done-1",
+  task: "P7 夹具：普通已完成任务",
+  status: "done",
+  phase: "done",
+  createdAt: 1795938100000,
+  durationMs: 40000,
+  durationText: "40 秒",
+  leaves: [
+    { id: "P7-C1", goal: "实现并测试功能", status: "done", verify: "node test 退出码 0" },
+    { id: "P7-C2", goal: "补 README 用法", status: "done", verify: "README 含用法小节" },
+  ],
+  steps: [
+    { agent: "planner", label: "拆解 2 个叶子", status: "done", detail: "2 个叶子" },
+    { agent: "executor", label: "执行 P7-C1", status: "done", detail: "实现完成" },
+    { agent: "verifier", label: "验证 P7-C2", status: "done", detail: "VERDICT: PASS" },
+  ],
+  warnings: [],
+});
+
+
 let stateMap = new Map([
   [liveRun.runId, liveRun],
   [doneRun.runId, doneRun],
@@ -277,6 +521,7 @@ let stateMap = new Map([
   [runningRun.runId, runningRun],
   [partialWarnRun.runId, partialWarnRun],
 ]);
+PROGRESS_FIXTURES.forEach((fx) => stateMap.set(fx.run.runId, fx.run));
 
 // AH_RUNS=<autoharness-runs.json> 时改用真实历史数据跑一遍（覆盖老格式：没有 phases 的 run）
 const REAL_DATA = !!process.env.AH_RUNS;
@@ -300,7 +545,7 @@ if (REAL_DATA) {
 }
 
 // ---------- 最小 React 桩件 ----------
-const hooks = { list: [], effects: new Set(), refs: {}, idx: 0 };
+const hooks = { list: [], effects: new Map(), refs: {}, idx: 0 };
 let dirty = true;
 
 const React = {
@@ -324,11 +569,23 @@ const React = {
       dirty = true;
     }];
   },
-  useEffect(fn) {
+  // useEffect 带 deps：同一下标 deps 没变就不再跑（`[]` 只跑一次，和 React 一致）；
+  // deps 变了先调上一次的 cleanup 再重跑。P5 的「提交后自动跳转」依赖这一点
+  // （那个 effect 的 deps 是 [pendingTask, real]，提交成功后 real 变化才会触发）。
+  useEffect(fn, deps) {
     const i = hooks.idx++;
-    if (hooks.effects.has(i)) return;
-    hooks.effects.add(i);
-    Promise.resolve().then(fn);
+    const prev = hooks.effects.get(i);
+    const same = !!prev && !!deps && !!prev.deps &&
+      deps.length === prev.deps.length &&
+      deps.every((d, k) => d === prev.deps[k]);
+    if (same) return;
+    if (prev && typeof prev.cleanup === "function") prev.cleanup();
+    const entry = { deps: deps || null, cleanup: null };
+    hooks.effects.set(i, entry);
+    Promise.resolve().then(() => {
+      const cleanup = fn();
+      if (typeof cleanup === "function") entry.cleanup = cleanup;
+    });
   },
   useRef(v) {
     const i = hooks.idx++;
@@ -340,9 +597,15 @@ const React = {
 };
 
 // ---------- 假浏览器环境 ----------
+// intervals 保留「所有注册过的回调」（老用例仍可逐一触发）；
+// liveTimers 只保留当前仍活跃的定时器，用于验证「终态后停止轮询」。
 const intervals = [];
+const liveTimers = new Map();
+let timerSeq = 0;
 const timeouts = [];
 const fetched = [];
+// P7：复制 runId 按钮通过 navigator.clipboard 写入；记下写入内容以便断言真的复制了 runId。
+const clipboardWrites = [];
 
 function response(data) {
   return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(data), text: () => Promise.resolve("") });
@@ -351,6 +614,7 @@ function response(data) {
 function fakeFetch(url, opts) {
   const u = String(url);
   fetched.push({ url: u, method: (opts && opts.method) || "GET" });
+  if (scenarioMode) return scenarioFetch(u, opts);
   if (u === "/autoharness/api/v1/runs") return response({ runs: RUNS });
   if (u === "/autoharness/api/state") {
     const newest = RUNS[0] ? stateMap.get(RUNS[0].runId) : null;
@@ -366,6 +630,38 @@ function fakeFetch(url, opts) {
   return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
 }
 
+// ---------- P5：可控 fetch ----------
+// 提示文案用例需要这些响应：409、网络错误、空列表、挂住不返回的列表、
+// 提交成功后新出现的 run。scenarioMode 打开后 fakeFetch 交给 scenarioFetch；
+// scenarioRoute 可以接管任意 URL（返回 Promise 表示接管，返回 undefined 走默认桩）。
+let scenarioMode = false;
+let scenarioRuns = [];
+let scenarioState = new Map();
+let scenarioRoute = null;
+
+function scenarioNotFound() {
+  return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
+}
+
+function scenarioFetch(u, opts) {
+  if (scenarioRoute) {
+    const out = scenarioRoute(u, opts);
+    if (out !== undefined) return out;
+  }
+  if (u === "/autoharness/api/v1/runs") return response({ runs: scenarioRuns });
+  if (u === "/autoharness/api/state") {
+    const newest = scenarioRuns.length ? scenarioState.get(scenarioRuns[0].runId) : null;
+    return response(newest || { status: "idle" });
+  }
+  const m = /\/autoharness\/api\/state\?run=([^&]+)/.exec(u);
+  if (m) {
+    const hit = scenarioState.get(decodeURIComponent(m[1]));
+    return hit ? response(hit) : scenarioNotFound();
+  }
+  if (u === "/autoharness/api/delete") return response({ deleted: true });
+  return scenarioNotFound();
+}
+
 const doc = {
   documentElement: { getAttribute: () => null, className: "" },
   head: { appendChild() {}, removeChild() {} },
@@ -378,11 +674,24 @@ const sandbox = {
   document: doc,
   fetch: fakeFetch,
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  navigator: {
+    clipboard: {
+      writeText: (text) => {
+        clipboardWrites.push(String(text));
+        return Promise.resolve();
+      },
+    },
+  },
   getComputedStyle: () => ({ colorScheme: "light" }),
   MutationObserver: class { observe() {} disconnect() {} },
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  setInterval: (cb) => { intervals.push(cb); return intervals.length; },
-  clearInterval: () => {},
+  setInterval: (cb) => {
+    intervals.push(cb);
+    const id = ++timerSeq;
+    liveTimers.set(id, cb);
+    return id;
+  },
+  clearInterval: (id) => { liveTimers.delete(id); },
   setTimeout: (cb) => { timeouts.push(cb); return timeouts.length; },
   clearTimeout: () => {},
   Date,
@@ -481,6 +790,445 @@ function cardByText(substr) {
   const cards = findAll(tree, (n) => n.props && typeof n.props.onClick === "function" && n.props.className && String(n.props.className).indexOf("card") >= 0);
   for (const c of cards) if (textOf(c).indexOf(substr) >= 0) return c;
   return null;
+}
+
+// 只触发「当前还活着」的定时器：被 clearInterval 清掉的不再触发，
+// 这样「终态后停止轮询」才能被真实验证。
+function fireLiveTimers() {
+  for (const cb of Array.from(liveTimers.values())) cb();
+}
+
+function liveTimerCount() {
+  return liveTimers.size;
+}
+
+// 某条 run 的 /state 请求次数（轮询是否还在发请求）。
+function statePollCount(runId) {
+  const u = "/autoharness/api/state?run=" + encodeURIComponent(runId);
+  return fetched.filter((f) => f.url === u).length;
+}
+
+// 列表卡：已完成 X/Y 叶子 · Z%
+function parsedListProgress(text) {
+  const m = /已完成 (\d+)\/(\d+) 叶子 · (\d+)%/.exec(text);
+  if (!m) return null;
+  const done = Number(m[1]);
+  const total = Number(m[2]);
+  const percent = Number(m[3]);
+  return { done, total, percent, computed: total ? Math.round((done / total) * 100) : 0 };
+}
+
+// 详情页的叶子进度卡（标题「叶子进度」+ 百分比 + 进度条 + 一组数字）。
+function progressCard() {
+  return findAll(tree, (n) => n.props && typeof n.props === "object" && String(n.props.className || "").indexOf("card") >= 0 && textOf(n).indexOf("叶子进度") >= 0)[0] || null;
+}
+
+function cardPercent(card) {
+  if (!card) return null;
+  const m = /(\d+)%/.exec(textOf(card));
+  return m ? Number(m[1]) : null;
+}
+
+// 进度条填充宽度（百分比数值的第二种表达，防止文字对、条不对）。
+function barWidthOf(node) {
+  if (!node) return null;
+  const bars = findAll(node, (n) => n.props && n.props.className === "pbar");
+  if (!bars.length) return null;
+  const fill = findAll(bars[0], (n) => n.props && n.props.style && typeof n.props.style.width === "string")[0];
+  return fill ? fill.props.style.width : null;
+}
+
+// ---------- P5：提示文案用例 ----------
+// 七类提示的原文都直接写进断言（字符串级比较），既验证「该出现时出现」，
+// 也验证「触发条件不满足时不出现、不发请求（不提交）」。
+
+function p5Run(over) {
+  const spec = Object.assign({
+    runId: "run-p5-1",
+    task: "P5 夹具任务",
+    status: "done",
+    createdAt: Date.now(),
+    current: null,
+  }, over);
+  const leafStatus = spec.status === "executing" ? "running" : "done";
+  const root = {
+    id: "root",
+    children: [{
+      id: "P5-A1",
+      title: "提示文案断言叶子",
+      goal: "提示文案断言叶子",
+      verify: "node test/panel-harness.mjs",
+      leaf: true,
+      status: leafStatus,
+      children: [],
+      increments: [],
+      deps: [],
+    }],
+  };
+  const run = {
+    runId: spec.runId,
+    task: spec.task,
+    type: "code",
+    acceptance: "node test/panel-harness.mjs 退出码 0",
+    status: spec.status,
+    phase: spec.status === "executing" ? "executing" : "done",
+    createdAt: spec.createdAt,
+    updatedAt: spec.createdAt,
+    current: spec.current,
+    plan: [{ id: "P5-A1", goal: "提示文案断言叶子", verify: "node test/panel-harness.mjs", status: leafStatus }],
+    phases: panelPhasesFromTree(root),
+    steps: [{ agent: "planner", label: "拆解 root", status: "done", detail: "1 个叶子" }],
+    tree: root,
+  };
+  const summary = {
+    runId: run.runId,
+    task: run.task,
+    type: run.type,
+    status: run.status,
+    phase: run.phase,
+    createdAt: run.createdAt,
+    current: run.current,
+    planCount: 1,
+    stepCount: run.steps.length,
+  };
+  return { run, summary };
+}
+
+// 干净面板：清 hooks / 定时器 / 请求记录，换成用例自己的列表数据与 fetch 接管。
+function resetPanel(opts = {}) {
+  hooks.list = [];
+  hooks.effects = new Map();
+  hooks.refs = {};
+  hooks.idx = 0;
+  dirty = true;
+  tree = null;
+  scenarioMode = true;
+  scenarioRuns = opts.runs || [];
+  scenarioState = opts.state || new Map();
+  scenarioRoute = opts.route || null;
+  fetched.length = 0;
+  intervals.length = 0;
+  liveTimers.clear();
+  timeouts.length = 0;
+}
+
+// 按可见文案点按钮；找不到直接抛错（真正的回归会以非 0 退出码暴露）。
+async function clickButton(label, evt) {
+  const btn = buttonByText(label);
+  if (!btn || typeof btn.props.onClick !== "function") throw new Error("P5：找不到按钮「" + label + "」");
+  btn.props.onClick(evt || { stopPropagation() {}, preventDefault() {} });
+  await settle();
+  return btn;
+}
+
+// 填需求输入框（stage 0 的第一个 textarea）。
+async function typeNeed(value) {
+  const ta = findAll(tree, (n) => n.type === "textarea" && n.props && typeof n.props.onChange === "function")[0] || null;
+  if (!ta) throw new Error("P5：需求阶段找不到输入框");
+  ta.props.onChange({ target: { value } });
+  await settle();
+}
+
+// 首页 → 新建任务（stage 0：需求）
+async function openWizard() {
+  await clickButton("＋ 新建任务");
+}
+
+// stage 0 → AI 优化 → 计划（能点「提交并开始执行 →」的那一屏）
+async function toSubmitStage() {
+  await clickButton("交给 AI 优化需求 →");
+  await clickButton("确认，去拆解 →");
+}
+
+async function p5HintChecks() {
+  // 1) 空任务校验：需求非空时不提示；清空后点「交给 AI 优化需求」就地提示，且不发 start。
+  resetPanel({ runs: [] });
+  await settle();
+  await openWizard();
+  check("P5 空任务：需求非空时不显示空任务提示",
+    textOf(tree).indexOf("任务不能为空（空任务不提交）：请先输入一句任务描述。") < 0,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 160));
+  await typeNeed("   ");
+  await clickButton("交给 AI 优化需求 →");
+  check("P5 空任务：空任务时就地提示校验原文",
+    textOf(tree).indexOf("任务不能为空（空任务不提交）：请先输入一句任务描述。") >= 0,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 220));
+  check("P5 空任务：空任务没有发 start 请求（不提交）",
+    fetched.every((f) => f.url !== "/autoharness/api/v2/start"),
+    "fetched=" + fetched.map((f) => f.method + " " + f.url).join(","));
+  await typeNeed("把 README 的安装步骤补全");
+  check("P5 空任务：补上需求后提示消失",
+    textOf(tree).indexOf("任务不能为空（空任务不提交）") < 0,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 160));
+
+  // 2) 409 无 agent：提交前不出现；提交后提示 409 原文，且不误报成网络错误 / 等待态。
+  resetPanel({
+    runs: [],
+    route: (u) => (u === "/autoharness/api/v2/start"
+      ? Promise.resolve({ ok: false, status: 409, json: () => Promise.resolve({ error: "没有活跃会话：请先在对话里发一条消息" }) })
+      : undefined),
+  });
+  await settle();
+  await openWizard();
+  await toSubmitStage();
+  check("P5 409：提交前不出现无 agent 提示，也不出现网络错误提示",
+    textOf(tree).indexOf("没有活跃会话（HTTP 409") < 0 && textOf(tree).indexOf("网络错误：无法连接 AutoHarness 服务") < 0,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 160));
+  await clickButton("提交并开始执行 →");
+  check("P5 409：提示 HTTP 409 无可用 agent 原文",
+    textOf(tree).indexOf("没有活跃会话（HTTP 409，无可用 agent）：请先在对话里发一条消息，再从面板提交。") >= 0,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 300));
+  check("P5 409：不会误报成网络错误",
+    textOf(tree).indexOf("网络错误：无法连接 AutoHarness 服务") < 0,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 220));
+  check("P5 409：没有进入「已提交，等待开始」",
+    textOf(tree).indexOf("已提交，等待开始") < 0,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 160));
+
+  // 3) 网络错误：fetch 直接 reject → 提示无法连接服务；不误报 409，也不进等待态。
+  resetPanel({
+    runs: [],
+    route: (u) => (u === "/autoharness/api/v2/start" ? Promise.reject(new Error("Failed to fetch")) : undefined),
+  });
+  await settle();
+  await openWizard();
+  await toSubmitStage();
+  await clickButton("提交并开始执行 →");
+  check("P5 网络错误：提示无法连接 AutoHarness 服务的原文",
+    textOf(tree).indexOf("网络错误：无法连接 AutoHarness 服务（Failed to fetch）。请确认网络和 DSH 宿主正常后重试。") >= 0,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 300));
+  check("P5 网络错误：不误报 409 无 agent",
+    textOf(tree).indexOf("没有活跃会话（HTTP 409") < 0,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 220));
+  check("P5 网络错误：没有进入「已提交，等待开始」",
+    textOf(tree).indexOf("已提交，等待开始") < 0,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 160));
+
+  // 4) 提交后等待 + 跳转：成功 → 等待卡（排队 / 自动跳转说明）；新 run 出现 → 自动跳到它的详情。
+  const p5New = p5Run({ runId: "run-p5-new-1", task: "P5 提交后等待与跳转任务", status: "executing", current: "P5-A1" });
+  resetPanel({
+    runs: [],
+    route: (u) => (u === "/autoharness/api/v2/start" ? response({ submitted: true, agentId: "session-1" }) : undefined),
+  });
+  await settle();
+  await openWizard();
+  await typeNeed("P5 提交后等待与跳转任务");
+  await toSubmitStage();
+  check("P5 提交后等待：提交前没有「已提交，等待开始」",
+    textOf(tree).indexOf("已提交，等待开始") < 0,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 160));
+  await clickButton("提交并开始执行 →");
+  let t = textOf(tree);
+  check("P5 提交后等待：显示「已提交，等待开始」与排队状态",
+    t.indexOf("已提交，等待开始") >= 0 && t.indexOf("排队") >= 0,
+    t.replace(/\s+/g, " ").slice(0, 260));
+  check("P5 提交后等待：说明会自动跳转到五步页原文",
+    t.indexOf("提交成功，进入等待态；agent 收到消息后会调用 autoharness_run，run 出现时自动跳转到它的五步页（无需重复提交）。") >= 0,
+    t.replace(/\s+/g, " ").slice(-300));
+  check("P5 提交后等待：成功时不出现 409 / 网络错误 / 空任务提示",
+    t.indexOf("没有活跃会话（HTTP 409") < 0 &&
+      t.indexOf("网络错误：无法连接 AutoHarness 服务") < 0 &&
+      t.indexOf("任务不能为空（空任务不提交）") < 0,
+    t.replace(/\s+/g, " ").slice(0, 220));
+  // 让 /state 返回这条新 run：pendingTask 匹配后面板应自动切到它的五步页（等待卡消失）。
+  scenarioRuns = [p5New.summary];
+  scenarioState.set(p5New.run.runId, p5New.run);
+  fireLiveTimers();
+  await settle();
+  t = textOf(tree);
+  check("P5 跳转：新 run 出现后自动跳到它的详情页",
+    t.indexOf("P5 提交后等待与跳转任务") >= 0 && t.indexOf("已提交，等待开始") < 0,
+    t.replace(/\s+/g, " ").slice(0, 240));
+  check("P5 跳转：详情页展示执行轨迹与当前叶子",
+    t.indexOf("执行轨迹") >= 0 && t.indexOf("当前增量 · P5-A1") >= 0,
+    t.replace(/\s+/g, " ").slice(0, 240));
+
+  // 5) 删除确认：未点删除时不显示确认文案；点删除后出现确认卡但先不发请求；
+  //    点「确认删除」才真正 POST /delete。
+  const p5Del = p5Run({ runId: "run-p5-del-1", task: "P5 删除确认任务", status: "done" });
+  resetPanel({ runs: [p5Del.summary], state: new Map([[p5Del.run.runId, p5Del.run]]) });
+  await settle();
+  await clickButton("任务");
+  let d = textOf(tree);
+  check("P5 删除确认：未点删除时不显示确认文案",
+    d.indexOf("确认删除任务？") < 0,
+    d.replace(/\s+/g, " ").slice(0, 200));
+  check("P5 删除确认：未点删除时不显示「确认删除」按钮",
+    !buttonByText("确认删除"),
+    d.replace(/\s+/g, " ").slice(0, 160));
+  check("P5 删除确认：列表卡有删除入口", !!buttonByText("删除"));
+  await clickButton("删除", { stopPropagation() {} });
+  d = textOf(tree);
+  check("P5 删除确认：点删除后显示「确认删除任务？」与不可恢复文案",
+    d.indexOf("确认删除任务？") >= 0 && d.indexOf("删除后不可恢复") >= 0,
+    d.replace(/\s+/g, " ").slice(0, 260));
+  check("P5 删除确认：确认前不发 delete 请求（不提交）",
+    fetched.every((f) => f.url !== "/autoharness/api/delete"),
+    "fetched=" + fetched.map((f) => f.method + " " + f.url).join(","));
+  check("P5 删除确认：确认卡片带「取消」出口", !!buttonByText("取消"));
+  await clickButton("确认删除");
+  check("P5 删除确认：点「确认删除」后才发 delete 请求",
+    fetched.some((f) => f.url === "/autoharness/api/delete" && f.method === "POST"),
+    "fetched=" + fetched.map((f) => f.method + " " + f.url).join(","));
+
+  // 6) 加载中占位 / 空列表占位：/v1/runs 挂住不返回 → 加载中；返回 0 条 → 空列表占位。
+  let releaseRuns = null;
+  const runsGate = new Promise((resolve) => { releaseRuns = resolve; });
+  resetPanel({ runs: [], route: (u) => (u === "/autoharness/api/v1/runs" ? runsGate : undefined) });
+  tree = renderOnce();
+  await new Promise((r) => setTimeout(r, 0));
+  tree = renderOnce();
+  let h = textOf(tree);
+  check("P5 加载中：首页显示加载中占位",
+    h.indexOf("任务列表加载中…") >= 0,
+    h.replace(/\s+/g, " ").slice(0, 200));
+  check("P5 加载中：首页加载时不显示空列表文案",
+    h.indexOf("任务列表为空：还没有任务") < 0,
+    h.replace(/\s+/g, " ").slice(0, 200));
+  await clickButton("任务");
+  h = textOf(tree);
+  check("P5 加载中：任务列表页显示加载中占位",
+    h.indexOf("任务列表加载中…") >= 0,
+    h.replace(/\s+/g, " ").slice(0, 220));
+  check("P5 加载中：列表加载时不显示空列表占位",
+    h.indexOf("任务列表为空：还没有任何任务") < 0,
+    h.replace(/\s+/g, " ").slice(0, 220));
+  releaseRuns(response({ runs: [] }));
+  await settle();
+  h = textOf(tree);
+  check("P5 空列表：服务端返回 0 条时显示空列表占位原文",
+    h.indexOf("任务列表为空：还没有任何任务。点「新建任务」开始，或在对话里让 AutoHarness 跑一个任务。") >= 0,
+    h.replace(/\s+/g, " ").slice(0, 260));
+  check("P5 空列表：加载完成后不再显示加载中占位",
+    h.indexOf("任务列表加载中…") < 0,
+    h.replace(/\s+/g, " ").slice(0, 220));
+  // 列表页头部的回首页入口叫「← 返回」，详情/首页头部才叫「首页」。
+  if (buttonByText("首页")) await clickButton("首页");
+  else await clickButton("← 返回");
+  h = textOf(tree);
+  check("P5 空列表：首页显示空列表占位",
+    h.indexOf("任务列表为空：还没有任务，点「新建任务」开始") >= 0,
+    h.replace(/\s+/g, " ").slice(0, 240));
+}
+
+// ---------- P7：失败叶子 / 失败原因 / 手动续跑区块 ----------
+// 详情里的续跑区块只在「有失败叶子 / 有 pending 叶子 / run 本身失败」时渲染。
+// 这里分别用 fail、partial 两个夹具验证该出现的内容逐字出现，再用普通 done
+// 夹具验证不该出现的续跑区块完全消失。
+function resumeCardOf() {
+  return findAll(tree, (n) => n.props && String(n.props.className || "").indexOf("card") >= 0 && textOf(n).indexOf("失败叶子与续跑") >= 0)[0] || null;
+}
+
+async function openRunDetail(task) {
+  await clickButton("任务");
+  const card = cardByText(task);
+  if (!card) return false;
+  card.props.onClick();
+  await settle();
+  return true;
+}
+
+async function p7ResumeChecks() {
+  for (const spec of [
+    { fx: p7FailFixture, failId: P7_FAIL_ID, pending: 0 },
+    { fx: p7PartialFixture, failId: "P7-B3", pending: 2 },
+  ]) {
+    const { fx } = spec;
+    const runId = fx.run.runId;
+    const label = "P7 " + fx.run.status + "：";
+    resetPanel({ runs: [fx.summary], state: new Map([[runId, fx.run]]) });
+    await settle();
+    const opened = await openRunDetail(fx.run.task);
+    check(label + "列表里能找到这条任务并能点开详情", opened, textOf(tree).replace(/\s+/g, " ").slice(0, 180));
+    if (!opened) continue;
+
+    const rc = resumeCardOf();
+    const rt = rc ? textOf(rc) : "";
+    check(label + "详情出现「失败叶子与续跑」区块", !!rc, textOf(tree).replace(/\s+/g, " ").slice(0, 220));
+    check(label + "区块含失败叶子 id " + spec.failId, !!rc && rt.indexOf(spec.failId) >= 0,
+      rt.replace(/\s+/g, " ").slice(0, 260));
+    check(label + "区块含失败原因摘要原文",
+      !!rc && rt.indexOf("失败原因摘要：" + spec.failId + "：" + P7_FAIL_REASON) >= 0,
+      rt.replace(/\s+/g, " ").slice(0, 260));
+    check(label + "区块含该叶子的原因与反思建议",
+      !!rc && rt.indexOf("原因：" + P7_FAIL_REASON) >= 0 && rt.indexOf("反思建议：" + P7_FAIL_SUGGESTION) >= 0,
+      rt.replace(/\s+/g, " ").slice(0, 260));
+    check(label + "区块含失败 / 未执行计数",
+      !!rc && rt.indexOf("失败 1 · 未执行 " + spec.pending) >= 0,
+      rt.replace(/\s+/g, " ").slice(0, 220));
+
+    // 续跑提示必须把 runId 写全：既能直接说「续跑 <id>」，也给出 resume="<id>"。
+    check(label + "区块含带 runId 的手动续跑提示原文",
+      !!rc && rt.indexOf(p7ResumeHint(runId)) >= 0,
+      rt.replace(/\s+/g, " ").slice(0, 320));
+    check(label + "区块含 resume=\"" + runId + "\" 精确指令",
+      !!rc && rt.indexOf('resume="' + runId + '"') >= 0,
+      rt.replace(/\s+/g, " ").slice(0, 320));
+    check(label + "区块说明不会自动 retry、需手动续跑",
+      !!rc && rt.indexOf("不会自动重试：终态后轮询已停止，页面不会自动 resume / retry；需要你手动发起续跑。") >= 0,
+      rt.replace(/\s+/g, " ").slice(-260));
+
+    // runId 单独一个 <code>，用户可直接选中复制。
+    const runIdCode = rc ? findAll(rc, (n) => n.type === "code")[0] : null;
+    check(label + "区块用 code 展示完整 runId",
+      !!runIdCode && textOf(runIdCode).trim() === runId,
+      runIdCode ? textOf(runIdCode) : "没有 code");
+
+    // 「复制 runId」按钮：aria-label 与可见文案一致，且点击真的把 runId 写进剪贴板。
+    const copyBtn = rc
+      ? findAll(rc, (n) => n.type === "button" && textOf(n).trim() === "复制 runId")[0]
+      : null;
+    check(label + "复制 runId 按钮的可见文案是「复制 runId」",
+      !!copyBtn, copyBtn ? textOf(copyBtn) : "找不到按钮");
+    check(label + "复制 runId 按钮的 aria-label 是「复制 runId」",
+      !!copyBtn && copyBtn.props["aria-label"] === "复制 runId",
+      copyBtn ? "aria-label=" + copyBtn.props["aria-label"] : "找不到按钮");
+    if (copyBtn) {
+      clipboardWrites.length = 0;
+      const target = { textContent: "复制 runId" };
+      copyBtn.props.onClick({ stopPropagation() {}, preventDefault() {}, currentTarget: target });
+      await settle();
+      check(label + "点复制按钮写入剪贴板的是该 run 的 runId",
+        clipboardWrites.length === 1 && clipboardWrites[0] === runId,
+        "writes=" + JSON.stringify(clipboardWrites));
+      check(label + "复制成功后按钮反馈「已复制 runId」",
+        target.textContent === "已复制 runId", "textContent=" + target.textContent);
+    }
+
+    if (spec.pending > 0) {
+      check(label + "区块列出 pending 叶子并说明续跑会重跑",
+        !!rc && rt.indexOf("未执行（pending）· " + spec.pending) >= 0 &&
+          rt.indexOf("P7-B4 · P7-B5（超限或预算耗尽，续跑会重新执行）") >= 0,
+        rt.replace(/\s+/g, " ").slice(-300));
+    } else {
+      check(label + "没有 pending 叶子时不渲染 pending 小节",
+        !!rc && rt.indexOf("未执行（pending）") < 0,
+        rt.replace(/\s+/g, " ").slice(0, 220));
+    }
+  }
+
+  // 普通 done run：详情正常，但续跑区块、复制按钮、续跑提示全部不出现。
+  const doneFx = p7DoneFixture;
+  resetPanel({ runs: [doneFx.summary], state: new Map([[doneFx.run.runId, doneFx.run]]) });
+  await settle();
+  const doneOpened = await openRunDetail(doneFx.run.task);
+  check("P7 done：普通已完成任务能点开详情", doneOpened,
+    textOf(tree).replace(/\s+/g, " ").slice(0, 180));
+  if (doneOpened) {
+    const dt = textOf(tree);
+    check("P7 done：详情正常渲染（不是未命中）",
+      dt.indexOf("交付结果") >= 0 && dt.indexOf(doneFx.run.task) >= 0,
+      dt.replace(/\s+/g, " ").slice(0, 200));
+    check("P7 done：不出现「续跑（手动）」与「失败叶子与续跑」区块",
+      dt.indexOf("续跑（手动）") < 0 && dt.indexOf("失败叶子与续跑") < 0,
+      dt.replace(/\s+/g, " ").slice(0, 220));
+    check("P7 done：不出现复制 runId 按钮与续跑提示",
+      dt.indexOf("复制 runId") < 0 &&
+        dt.indexOf("在对话里说「续跑") < 0 &&
+        dt.indexOf('resume="') < 0 &&
+        dt.indexOf("不会自动重试") < 0,
+      dt.replace(/\s+/g, " ").slice(0, 220));
+  }
 }
 
 const results = [];
@@ -655,6 +1403,95 @@ async function main() {
         homeText.slice(0, 220).replace(/\s+/g, " "));
     }
   }
+
+  // 7) 进度夹具：running / partial / done 三种状态的叶子进度 + /state 轮询生命周期。
+  //    列表卡读 /v1/runs 汇总字段，详情读 /state 的 phases；两边必须给出同一组数字。
+  let backProgress = buttonByText("任务") || buttonByText("← 任务列表");
+  if (backProgress) { backProgress.props.onClick(); await settle(); }
+
+  // 7a) 列表卡：进度文本、百分比数值、时长 / 失败 / 告警
+  for (const fx of PROGRESS_FIXTURES) {
+    const st = fx.run.status;
+    const card = cardByText(fx.run.task);
+    const cardText = card ? textOf(card) : "";
+    const listed = parsedListProgress(cardText);
+    check("进度夹具 " + st + "：列表进度文本与百分比", !!listed &&
+      listed.done === fx.expected.done && listed.total === fx.expected.total &&
+      listed.percent === fx.expected.percent && listed.percent === listed.computed,
+      listed
+        ? "期望 " + fx.expected.done + "/" + fx.expected.total + " · " + fx.expected.percent + "%，实际 " + listed.done + "/" + listed.total + " · " + listed.percent + "%"
+        : "未找到进度文本：" + cardText.replace(/\s+/g, " ").slice(0, 100));
+    check("进度夹具 " + st + "：列表时长 / 失败 / 告警", !!card &&
+      cardText.indexOf("运行时长 " + fx.expected.duration) >= 0 &&
+      cardText.indexOf("失败 " + fx.expected.fail) >= 0 &&
+      cardText.indexOf("告警 " + fx.expected.warnings) >= 0,
+      cardText.replace(/\s+/g, " ").slice(0, 150));
+    check("进度夹具 " + st + "：列表进度条宽度 " + fx.expected.percent + "%",
+      !!card && barWidthOf(card) === fx.expected.percent + "%",
+      "width=" + (card ? barWidthOf(card) : "n/a"));
+    if (fx.expected.currentDisplay) {
+      check("进度夹具 " + st + "：列表当前叶子 id", cardText.indexOf("当前 " + fx.expected.currentDisplay) >= 0,
+        cardText.replace(/\s+/g, " ").slice(0, 150));
+    }
+  }
+
+  // 7b) 详情：同一组进度数字 + 当前叶子 + 轮询生命周期
+  for (const fx of PROGRESS_FIXTURES) {
+    const st = fx.run.status;
+    const back = buttonByText("任务") || buttonByText("← 任务列表");
+    if (back) { back.props.onClick(); await settle(); }
+    const card = cardByText(fx.run.task);
+    if (!card) { check("进度夹具 " + st + "：详情可点开", false, "列表里找不到卡片"); continue; }
+    card.props.onClick();
+    await settle();
+
+    const pc = progressCard();
+    const pcText = pc ? textOf(pc) : "";
+    const m = /已完成 (\d+)\/(\d+) 叶子/.exec(pcText);
+    const shown = m ? { done: Number(m[1]), total: Number(m[2]) } : null;
+    const pct = cardPercent(pc);
+    check("进度夹具 " + st + "：详情进度文本与百分比", !!shown &&
+      shown.done === fx.expected.done && shown.total === fx.expected.total &&
+      pct === fx.expected.percent && pct === Math.round((shown.done / shown.total) * 100),
+      shown
+        ? "期望 " + fx.expected.done + "/" + fx.expected.total + " · " + fx.expected.percent + "%，实际 " + shown.done + "/" + shown.total + " · " + pct + "%"
+        : "未找到叶子进度卡：" + textOf(tree).replace(/\s+/g, " ").slice(0, 160));
+    check("进度夹具 " + st + "：详情进度条宽度 " + fx.expected.percent + "%",
+      !!pc && barWidthOf(pc) === fx.expected.percent + "%",
+      "width=" + (pc ? barWidthOf(pc) : "n/a"));
+    check("进度夹具 " + st + "：详情当前叶子 / 时长 / 失败 / 告警", !!pc &&
+      pcText.indexOf("当前叶子 " + (fx.expected.currentDisplay || "—")) >= 0 &&
+      pcText.indexOf("运行时长 " + fx.expected.duration) >= 0 &&
+      pcText.indexOf("失败 " + fx.expected.fail) >= 0 &&
+      pcText.indexOf("告警 " + fx.expected.warnings) >= 0,
+      pcText.replace(/\s+/g, " ").slice(0, 180));
+
+    // 轮询：running 继续；done / partial 终态后停下。
+    const pollsBefore = statePollCount(fx.run.runId);
+    const timersBefore = liveTimerCount();
+    fireLiveTimers();
+    await settle();
+    const pollsAfter = statePollCount(fx.run.runId);
+    const timersAfter = liveTimerCount();
+    if (st === "running") {
+      check("running 夹具：选中后仍在轮询 /state", pollsAfter > pollsBefore,
+        "before=" + pollsBefore + " after=" + pollsAfter + "；选中时定时器=" + timersBefore);
+      check("running 夹具：轮询定时器保持活跃", timersAfter >= 2, "liveTimers=" + timersAfter);
+    } else {
+      check(st + " 夹具：终态后不再轮询 /state", pollsAfter === pollsBefore,
+        "before=" + pollsBefore + " after=" + pollsAfter);
+      check(st + " 夹具：终态后没有活跃的 /state 轮询", timersBefore <= 1 && timersAfter <= 1,
+        "选中时定时器=" + timersBefore + " 触发后=" + timersAfter + "（只剩列表刷新 1 个）");
+    }
+  }
+
+  // 8) P5：七类提示文案的字符串级断言（空任务 / 409 / 网络错误 / 等待与跳转 /
+  //    删除确认 / 空列表 / 加载中），每类都带「触发条件不满足时不出现」的反向断言。
+  await p5HintChecks();
+
+  // 9) P7：fail / partial 详情必须给出失败叶子、原因摘要、带 runId 的续跑提示
+  //    和可用的「复制 runId」按钮；普通 done run 不出现续跑区块。
+  await p7ResumeChecks();
 
   const failed = results.filter((r) => !r.ok);
   console.log("\n" + (failed.length ? failed.length + " 项失败" : "全部 " + results.length + " 项通过") + "（渲染 " + renders + " 次）");

@@ -169,6 +169,7 @@ function attrName(k) {
   if (k === "className") return "class";
   if (k === "htmlFor") return "for";
   if (k === "viewBox") return "viewBox";
+  if (k === "tabIndex") return "tabindex";
   // React 的 SVG 驼峰属性（fontSize / fontWeight / fillOpacity…）在 HTML 里要写成 kebab
   if (/[A-Z]/.test(k)) return k.replace(/([A-Z])/g, "-$1").toLowerCase();
   return k;
@@ -185,7 +186,7 @@ function ser(node) {
   }
   let attrs = "";
   for (const k of Object.keys(props)) {
-    if (k === "children" || k === "key" || k === "onClick" || k === "onChange" || k === "defaultValue") continue;
+    if (k === "children" || k === "key" || k === "onClick" || k === "onChange" || k === "onKeyDown" || k === "defaultValue") continue;
     if (k === "style") { const s = styleStr(props.style); if (s) attrs += ` style="${esc(s)}"`; continue; }
     const an = attrName(k);
     if (!an) continue;
@@ -268,11 +269,13 @@ const title = view === "home" ? "AutoHarness" : view === "list" ? "AutoHarness �
 const body = ser(tree);
 const html = `<!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
 <style>
 html,body{margin:0;background:#0a0a12;}
 body{display:flex;justify-content:center;}
-.sheet{width:420px;height:900px;overflow:auto;}
+/* 预览画布：默认 420，窄屏（如 375）自动收窄，绝不固定超宽 */
+.sheet{width:100%;max-width:420px;height:900px;overflow:auto;}
 ${capturedCss}
 </style>
 <div class="sheet">${body}</div>

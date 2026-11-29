@@ -25,7 +25,24 @@
 - **反思后修复** —— 每个叶子最多 3 次尝试，失败时 reflector 写诊断，喂进「修复」提示词。
 - **可续跑** —— `resume: "<runId>"` 从第一个未完成的叶子继续（超时、崩溃、DSH 重启之后都行）；旧的「阶段/增量」run 会自动迁移成叶子 children 再继续。
 - **实时面板** —— 首页、任务管理、任务详情（递归计划树/叶子状态/执行轨迹/报错）；运行中的任务每 2.5 秒自动刷新。
+- **进度一眼可见** —— 首页、列表、详情都显示叶子进度条（已完成/总数、百分比、当前叶子、运行时长、失败与告警）；run 进入终态后自动停止轮询。
+- **键盘与窄屏可用** —— 步骤条、计划树行、导图节点、卡片都是可聚焦控件（`role`、`tabindex`、Enter/Space、`:focus-visible`），只有图标的按钮都有 `aria-label`，375px 宽也不会被裁切。
 - **数据只在本地** —— 运行状态存在 `~/.dsh/autoharness-runs.json`，插件不上传任何东西。
+
+## 快速开始
+
+1. 从本地目录安装（也可以用插件管理器的「Add plugin」填本地路径）：
+
+   ```bash
+   dsh plugin --profile <profile> add file:/absolute/path/to/dsh-autoharness
+   ```
+
+2. 重启 DSH（宿主半注册工具和 HTTP 路由），再刷新页面（客户端半作为 web 模块加载）。
+3. 在对话里让 agent 跑一个任务：
+
+> 用 AutoHarness 跑：给这个博客项目补一个 RSS 订阅接口，/feed.xml 输出最近 20 篇文章，带单测，改完跑通 `pnpm test`。
+
+agent 调用 `autoharness_run` 后，右侧栏 **AutoHarness** 里会出现这条 run；点首页实时卡片上的「查看进度 →」或任务本身，就能看递归计划树和叶子进度。细节见[安装](#安装)、[用法](#用法)、[常见问题](#常见问题)。
 
 ## 安装
 
@@ -78,12 +95,28 @@ dsh plugin --profile <profile> remove dsh-autoharness
 
 | 页面 | 内容 |
 |---|---|
-| 首页 | 正在执行的任务、总数/成功率/运行中、最近任务 |
-| 任务管理 | 按运行中 / 已完成 / 失败·中断分组，带状态、叶子数、步数、当前叶子、时间 |
-| 任务详情 | 任务全文、验收标准、当前叶子、通过统计、递归计划树（每个叶子含验收方式）、扁平计划、执行轨迹（planner/executor/verifier/reflector）、错误与堆栈、删除 |
+| 首页 | 正在执行的任务、总数/成功率/运行中、最近任务（叶子进度、时长、失败、告警），「查看进度 →」 |
+| 任务管理 | 按运行中 / 已完成 / 失败·中断分组，带状态、叶子数、步数、当前叶子、时间、叶子进度条、时长、失败与告警数、二次确认删除 |
+| 任务详情 | 任务全文、验收标准、叶子进度卡（已完成/总数、百分比、当前叶子、时长、失败、告警）、通过统计、递归计划树（每个叶子含验收方式）、扁平计划、执行轨迹（planner/executor/verifier/reflector）、`error`/`partial` 的失败叶子与手动续跑卡、错误与堆栈、删除 |
 | 指南 | 五阶段流程与核心概念说明 |
 
-DSH 停止时还停在 `planning` / `executing` 的 run，会在下次启动时标成 `interrupted`（已中断），面板不会一直显示「执行中」。
+DSH 停止时还停在 `planning` / `executing` 的 run，会在下次启动时标成 `interrupted`（已中断），面板不会一直显示「执行中」。轮询会跟随选中的 run，run 进入终态后停止；任务管理区分加载中 / 空列表 / 加载失败（失败可重试），首页的「最近任务」区分加载中与空列表。
+
+### 截图
+
+仓库顶部已有工作方式海报；面板本身建议用三张截图展示。下面是**截图占位**——PR 按同样的路径和 alt 放入图片即可，不用改这个文件：
+
+<!-- 截图占位：
+     <img src="docs/screenshots/panel-home.png" alt="AutoHarness 面板首页：运行中任务、统计和最近任务的叶子进度">
+     <img src="docs/screenshots/panel-list.png" alt="AutoHarness 面板任务列表：叶子进度条、时长、失败与告警">
+     <img src="docs/screenshots/panel-detail.png" alt="AutoHarness 面板任务详情：计划树、叶子进度与失败续跑卡">
+-->
+
+| 占位路径 | alt 文本 | 截什么 |
+|---|---|---|
+| `docs/screenshots/panel-home.png` | AutoHarness 面板首页：运行中任务、统计和最近任务的叶子进度 | 首页，有一个运行中的任务和几条已完成任务 |
+| `docs/screenshots/panel-list.png` | AutoHarness 面板任务列表：叶子进度条、时长、失败与告警 | 按运行中 / 已完成 / 失败分组的任务列表 |
+| `docs/screenshots/panel-detail.png` | AutoHarness 面板任务详情：计划树、叶子进度与失败续跑卡 | 一条 `partial` run 的计划步，展开计划树 |
 
 ## HTTP 接口
 
@@ -92,7 +125,7 @@ DSH 停止时还停在 `planning` / `executing` 的 run，会在下次启动时�
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/autoharness/api/state` | 最新一条 run 的完整状态；`?run=<runId>` 取指定 run |
-| `GET` | `/autoharness/api/v1/runs` | run 列表（`runId`、`task`、`type`、`status`、`phase`、`createdAt`、`updatedAt`、`current`、`planCount`、`stepCount`） |
+| `GET` | `/autoharness/api/v1/runs` | run 列表（`runId`、`task`、`type`、`status`、`phase`、`createdAt`、`updatedAt`、`current`、`currentDisplay`、`planCount`、`stepCount`、`warningCount`、`leafTotal`、`leafDone`、`leafFail`、`leafPercent`、`durationMs`） |
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` 删除一条 run |
 | `POST` | `/autoharness/api/start` | `{ "task", "type", "acceptance" }` 把任务作为用户消息注入当前会话，由 agent 自己调用工具；返回 `{ submitted: true }`（没有活跃 agent 时 409）。面板用 `/autoharness/api/v2/start`，它按 effect 注册，插件热重载后能替换 handler |
 
@@ -137,7 +170,7 @@ run status    = done | partial（run 级不会标 fail）
 没有构建步骤：宿主半是普通 ESM（`index.js`），客户端半是浏览器模块（`client.js`），由 DSH 客户端加载器加载。
 
 ```bash
-npm test          # 计划树 + 集成 + 面板 + 宿主路由 + verdict harness
+npm test          # 计划树 + 集成 + 面板 + 宿主路由 + verdict + 窄屏/可访问性 harness
 npm run preview   # 把详情页渲染到 test/out/run-detail.html
 ```
 
@@ -145,9 +178,10 @@ npm run preview   # 把详情页渲染到 test/out/run-detail.html
 |---|---|
 | `test/plan-tree.mjs` | 纯计划树逻辑 + 脚本化假 planner：解析别名/围栏/数组、叶子/拆分判定、深度/预算/叶子上限停止、不截断、id 唯一、状态上卷、旧格式迁移、面板视图不重复叶子 id |
 | `test/integration-recursive.mjs` | 假 subagents 驱动真实 `autoharness_run`：递归拆解 → 叶子串行执行、兄弟失败不阻塞、rollup → run 状态、超限叶子本轮跳过且 resume 后完成、执行预算耗尽保留 pending、续跑跳过 done、旧格式迁移、半棵树重规划、`syncPlanState` 面板派生 |
-| `test/panel-harness.mjs` | 用最小 React 桩件 + 假 `fetch` 驱动面板：任务列表、完成/进行中/失败/中断/树形 state 详情、叶子不重复渲染、轮询不覆盖已选任务、返回导航 |
+| `test/panel-harness.mjs` | 用最小 React 桩件 + 假 `fetch` 驱动面板：任务列表、完成/进行中/失败/中断/树形 state 详情、叶子不重复渲染、轮询不覆盖已选任务、返回导航；空任务 / HTTP 409 / 网络错误 / 等待开始 / 自动跳转的向导状态；二次确认删除；列表加载中与空列表占位；列表与详情的叶子进度夹具；只有运行中的 run 保持轮询 |
 | `test/host-routes.mjs` | 宿主路由：注册、列表/详情、404、启动时中断标记、其它数据不被改动（在临时 HOME 副本里跑） |
 | `test/verdict.mjs` | `judgeVerdict` 回归（VERDICT 行、MAIN_EXIT、负向测试） |
+| `test/responsive-a11y.mjs` | 用 `render-preview` 生成首页/列表/详情/向导，静态检查溢出容器、`:focus-visible`、`aria-label` 与可聚焦标记，并在 375×900 下检查；本机有 Chrome / Edge / Chromium 时再通过 CDP 真实测量 `scrollWidth <= clientWidth` 和 Tab / focus 行为（不装依赖；没有浏览器时浏览器部分干净跳过） |
 
 想用自己的历史数据跑：
 
@@ -169,6 +203,22 @@ dsh-autoharness/
 ├─ docs/                 # 架构、最初设计稿、截图
 └─ test/                 # 无浏览器 harness 与 fixture
 ```
+
+## 常见问题
+
+### 如何续跑？
+
+以 `partial` / `error` 结束的 run 不会自己重试：终态后轮询已经停止，面板也不会替你调用 `resume`。在面板里打开这条任务，「失败叶子与续跑」卡会列出每个失败叶子及其验证原因、reflector 的建议、pending（超限或预算耗尽）的叶子，以及 `runId` 和「复制 runId」按钮。然后在对话里说：
+
+> 续跑 run-mx1a2b3c-d4e
+
+或直接调用工具：`{"resume": "run-mx1a2b3c-d4e"}`。`resume` 会跳过所有已完成的叶子子树、使用新的子代理预算、清除 `overCap`，只执行失败和 pending 的叶子。已 `done` 且没有失败/pending 叶子的 run 不显示续跑卡。
+
+### 如何看进度？
+
+- **面板里** —— 运行期间打开右侧栏 **AutoHarness**：首页实时卡片有「查看进度 →」；任务列表和任务详情都有叶子进度条（`已完成 N/M 叶子 · %`）、当前叶子展示 id、运行时长、失败叶子与告警数。
+- **背后** —— 详情页每 2.5 秒轮询 `/autoharness/api/state?run=<runId>`，列表每 4 秒轮询 `/autoharness/api/v1/runs`；run 进入 `done` / `partial` / `error` / `interrupted` 后停止轮询，重新选中会再取一次。
+- **自己接仪表盘** —— [HTTP 接口](#http-接口)里有同样的数字：`leafTotal`、`leafDone`、`leafFail`、`leafPercent`、`durationMs`。
 
 ## 参与
 

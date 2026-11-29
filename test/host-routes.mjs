@@ -92,7 +92,10 @@ function post(routePath, payload) {
 const list = JSON.parse((await call("/autoharness/api/v1/runs", "/autoharness/api/v1/runs")).body);
 const afterRuns = JSON.parse(fs.readFileSync(copyFile, "utf8"));
 
-check("注册了 5 条 web 路由", routes.size === 5, [...routes.keys()].join(", "));
+check("注册了 6 条 web 路由", routes.size === 6, [...routes.keys()].join(", "));
+check("注册了 v2 runs 路由", routes.has("/autoharness/api/v2/runs"));
+const listV2 = JSON.parse((await call("/autoharness/api/v2/runs", "/autoharness/api/v2/runs")).body);
+check("v2 runs 与 v1 数据一致", JSON.stringify(listV2.runs) === JSON.stringify(list.runs));
 check("注册了 autoharness_run 工具", tools.some((t) => t.name === "autoharness_run"));
 const startEmpty = await post("/autoharness/api/start", { task: "" });
 check("start 拒绝空任务", startEmpty.status === 400, startEmpty.body);

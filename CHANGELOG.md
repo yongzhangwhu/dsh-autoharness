@@ -4,6 +4,66 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Leaf progress everywhere.** The task list, the home "recent tasks" cards and
+  the task detail show `done/total leaves · percent`, a progress bar, the current
+  leaf (display id), run duration, failed-leaf count and warning count.
+  `GET /autoharness/api/v1/runs` now returns `leafTotal`, `leafDone`, `leafFail`,
+  `leafPercent` and `durationMs` for the same numbers.
+- `GET /autoharness/api/v2/runs` — effect-scoped copy of the run list so the new
+  fields load after a plugin hot reload; the panel tries it first and falls back
+  to `/v1/runs`.
+- **Failure & resume card.** `error` / `partial` runs (and any run with failed or
+  pending leaves) get a detail card listing the failed leaves with the verifier's
+  reason and the reflector's suggestion, the pending leaves (`overCap` or budget
+  exhausted), the `runId` and a copy button (clipboard API with an `execCommand`
+  fallback). It explains how to resume and never resumes by itself; finished runs
+  with nothing left hide the card.
+- **Keyboard and narrow-screen support.** Stage tabs are real
+  `<button role="tab">` controls with `aria-selected`; plan-tree rows, mind-map
+  nodes and clickable cards are focusable and activate on Enter/Space;
+  icon-only buttons have `aria-label`s; `:focus-visible` outlines are defined.
+  Containers wrap/scroll (`min-width: 0`, `overflow-x: auto`) so the panel fits
+  375 px instead of clipping.
+- `test/responsive-a11y.mjs` — static checks plus real 375×900 CDP measurements
+  (scroll width, Tab/focus) using an installed Chrome/Edge/Chromium; the browser
+  part is skipped cleanly when none is available. It is now part of `npm test`.
+- Loading and empty placeholders for the task list and home, and a failed-load
+  message with a retry button on the task list, instead of a misleading
+  "no tasks" message while the request is still in flight.
+
+### Changed
+
+- Polling is lifecycle-aware: `/state` runs every 2.5 s only while the selected
+  run is `planning` / `executing` / `running` and stops at `done` / `partial` /
+  `error` / `interrupted`; selecting a run or starting a new one re-arms it, and
+  the 4 s list poll reconnects `/state` when a live run appears. A task submitted
+  from the wizard waits up to 60 s for its run before the poll may stop.
+- Wizard feedback: an empty task is rejected inline without sending a request;
+  HTTP 409 (no active agent), 400 / 5xx and network errors get readable
+  messages; a submit lock plus a "已提交，等待开始…" state block double
+  submission, and the panel auto-jumps to the run's five-step page when it
+  appears.
+- Deleting a task is a two-step confirmation (from the list or the detail page)
+  with a cancel path instead of one click.
+- `test/panel-harness.mjs` covers the wizard states, two-step delete, loading /
+  empty list, leaf-progress fixtures and "only live runs keep polling".
+- README / README.zh-CN: Quick Start (快速开始), panel screenshot placeholders
+  with explicit paths and alt text, FAQ for resume（如何续跑）and progress
+  （如何看进度）, and the new run-list fields in the HTTP API table.
+
+### Fixed
+
+- Finished runs kept polling `/state` on a 2.5 s interval for as long as the panel
+  was open; polling now follows the selected run and stops at terminal states,
+  then re-arms when the run is selected again.
+- A `done` run no longer displays a failure/resume card when it has no failed or
+  pending leaves.
+- Long leaf ids and goals no longer overflow the panel at 375 px.
+
 ## [2.2.1] — 2026-11-29
 
 ### Fixed

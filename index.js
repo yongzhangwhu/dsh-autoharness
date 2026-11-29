@@ -393,35 +393,57 @@ export function apply(ctx) {
     } catch (e) {
       /* 已注册（旧实例残留），忽略 */
     }
+    function runsHandler(_req, res) {
+      var s = store();
+      var list = Array.from(s.runs.values())
+        .sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); })
+        .map(function (x) {
+          // 列表页的叶子进度：plan 是叶子扁平视图（syncPlanState 写入），
+          // done / fail 按叶子状态算；百分比按已完成叶子算，没有叶子时为 0。
+          var leaves = x.plan || [];
+          var leafTotal = leaves.length;
+          var leafDone = leaves.filter(function (leaf) { return leaf.status === "done"; }).length;
+          var leafFail = leaves.filter(function (leaf) { return leaf.status === "fail"; }).length;
+          var durationMs = Math.max(0, (x.updatedAt || x.createdAt || 0) - (x.createdAt || 0));
+          return {
+            runId: x.runId,
+            task: x.task,
+            type: x.type,
+            status: x.status,
+            phase: x.phase,
+            createdAt: x.createdAt,
+            updatedAt: x.updatedAt || null,
+            current: x.current || null,
+            currentDisplay: displayCurrentId(x),
+            planCount: leafTotal,
+            stepCount: (x.steps || []).length,
+            warningCount: (x.warnings || []).length,
+            leafTotal: leafTotal,
+            leafDone: leafDone,
+            leafFail: leafFail,
+            leafPercent: leafTotal ? Math.round((leafDone / leafTotal) * 100) : 0,
+            durationMs: durationMs,
+          };
+        });
+      json(res, 200, { runs: list });
+    }
+    // v1 保留兼容：本进程里可能已被旧实例注册，无法替换
     try {
-      webServer.register({
-        kind: "exact",
-        path: "/autoharness/api/v1/runs",
-        handler: function (_req, res) {
-          var s = store();
-          var list = Array.from(s.runs.values())
-            .sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); })
-            .map(function (x) {
-              return {
-                runId: x.runId,
-                task: x.task,
-                type: x.type,
-                status: x.status,
-                phase: x.phase,
-                createdAt: x.createdAt,
-                updatedAt: x.updatedAt || null,
-                current: x.current || null,
-                currentDisplay: displayCurrentId(x),
-                planCount: (x.plan || []).length,
-                stepCount: (x.steps || []).length,
-                warningCount: (x.warnings || []).length,
-              };
-            });
-          json(res, 200, { runs: list });
-        },
-      });
+      webServer.register({ kind: "exact", path: "/autoharness/api/v1/runs", handler: runsHandler });
     } catch (e) {
       /* 已注册，忽略 */
+    }
+    // v2：effect 注册，插件热重载后能加载新的列表字段
+    if (typeof ctx.effect === "function") {
+      ctx.effect(function () {
+        return webServer.register({ kind: "exact", path: "/autoharness/api/v2/runs", handler: runsHandler });
+      });
+    } else {
+      try {
+        webServer.register({ kind: "exact", path: "/autoharness/api/v2/runs", handler: runsHandler });
+      } catch (e) {
+        /* 已注册，忽略 */
+      }
     }
     try {
       webServer.register({

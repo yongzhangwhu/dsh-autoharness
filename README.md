@@ -25,7 +25,24 @@ It is a practical implementation of the ideas behind **Harness-of-Harness** (see
 - **Reflect-and-repair** — up to 3 attempts per leaf; a failure produces a reflector diagnosis that is fed into the "fix" prompt.
 - **Resumable** — `resume: "<runId>"` continues a run from its first unfinished leaf (after a timeout, a crash or a DSH restart); older two-level runs are migrated to leaf children automatically.
 - **Live panel** — home, task list, and a per-task detail view (recursive plan tree, leaf status, execution trace, errors). Progress refreshes every 2.5 s while a run is active.
+- **Progress at a glance** — home, list and detail show `done/total leaves · percent`, a progress bar, the current leaf, run duration, failed leaves and warning count; polling stops once the run reaches a terminal status.
+- **Keyboard and narrow-screen friendly** — tabs, tree rows, plan nodes and cards are real focusable controls (`role`, `tabindex`, Enter/Space, `:focus-visible`), every icon-only button has an `aria-label`, and the panel wraps/scrolls instead of clipping at 375 px.
 - **Local by default** — state lives in `~/.dsh/autoharness-runs.json`; nothing is uploaded anywhere by the plugin.
+
+## Quick Start（快速开始）
+
+1. Install the plugin from a local checkout (or use the plugin manager → Add plugin → local path):
+
+   ```bash
+   dsh plugin --profile <profile> add file:/absolute/path/to/dsh-autoharness
+   ```
+
+2. Restart DSH (the host half registers the tool and HTTP routes) and refresh the web UI (the client half is loaded as a web module).
+3. Ask your agent for a task:
+
+> 用 AutoHarness 跑：给这个博客项目补一个 RSS 订阅接口，/feed.xml 输出最近 20 篇文章，带单测，改完跑通 `pnpm test`。
+
+The agent calls `autoharness_run`; the run appears under **AutoHarness** in the right sidebar. Open **查看进度 →** on the home card, or the task itself, to watch the recursive plan tree and leaf progress. Details: [Install](#install) · [Use](#use) · [FAQ](#faq).
 
 ## Install
 
@@ -80,12 +97,28 @@ The agent calls:
 
 | Page | What it shows |
 |---|---|
-| Home | Currently running task, totals, success rate, recent tasks |
-| Task list | Runs grouped into running / done / failed-or-interrupted, with status, leaf and step counts, current leaf, time |
-| Task detail | Full task text, acceptance criteria, current leaf, pass counters, recursive plan tree (each leaf with its verify contract), flattened plan, execution trace (planner / executor / verifier / reflector), error + stack, delete |
+| Home | Currently running task, totals, success rate, recent tasks (leaf progress, duration, failures, warnings), **查看进度 →** |
+| Task list | Runs grouped into running / done / failed-or-interrupted, with status, leaf and step counts, current leaf, time, a leaf progress bar, duration, failed and warning counts, two-step delete |
+| Task detail | Full task text, acceptance criteria, leaf progress card (done/total, %, current leaf, duration, failures, warnings), pass counters, recursive plan tree (each leaf with its verify contract), flattened plan, execution trace (planner / executor / verifier / reflector), failure + reason + manual resume card for `error`/`partial` runs, error + stack, delete |
 | Guide | In-app explanation of the five-stage flow and core concepts |
 
-Runs left in `planning` / `executing` when DSH stops are marked `interrupted` on the next start, so the panel never shows a phantom "running" task.
+Runs left in `planning` / `executing` when DSH stops are marked `interrupted` on the next start, so the panel never shows a phantom "running" task. Polling follows the selected run and stops as soon as the run ends; the task list distinguishes loading, empty and failed states (with a retry button), and the home recent list distinguishes loading from empty.
+
+### Screenshots
+
+The repository ships the workflow poster at the top of this file; the panel itself is best shown as three screenshots. They are **placeholders** (截图占位) — a PR can fill them in without touching this file by using exactly these paths and alt texts:
+
+<!-- 截图占位 / screenshot placeholders:
+     <img src="docs/screenshots/panel-home.png" alt="AutoHarness panel — home page: running task, totals and recent tasks with leaf progress">
+     <img src="docs/screenshots/panel-list.png" alt="AutoHarness panel — task list with leaf progress bars, durations, failures and warnings">
+     <img src="docs/screenshots/panel-detail.png" alt="AutoHarness panel — task detail: plan tree, leaf progress and failure/resume card">
+-->
+
+| Placeholder path | `alt` text | Capture |
+|---|---|---|
+| `docs/screenshots/panel-home.png` | AutoHarness panel — home page: running task, totals and recent tasks with leaf progress | Home tab with one live run and a few finished runs |
+| `docs/screenshots/panel-list.png` | AutoHarness panel — task list with leaf progress bars, durations, failures and warnings | Task list grouped by running / done / failed |
+| `docs/screenshots/panel-detail.png` | AutoHarness panel — task detail: plan tree, leaf progress and failure/resume card | A `partial` run's plan step, with the tree expanded |
 
 ## HTTP API
 
@@ -94,7 +127,7 @@ The panel is just a client of these routes; they are stable enough to build your
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/autoharness/api/state` | Full state of the newest run; `?run=<runId>` for a specific run |
-| `GET` | `/autoharness/api/v1/runs` | Run list (`runId`, `task`, `type`, `status`, `phase`, `createdAt`, `updatedAt`, `current`, `planCount`, `stepCount`) |
+| `GET` | `/autoharness/api/v1/runs` | Run list (`runId`, `task`, `type`, `status`, `phase`, `createdAt`, `updatedAt`, `current`, `currentDisplay`, `planCount`, `stepCount`, `warningCount`, `leafTotal`, `leafDone`, `leafFail`, `leafPercent`, `durationMs`) |
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` — delete a run |
 | `POST` | `/autoharness/api/start` | `{ "task", "type", "acceptance" }` — inject the task as a user message so the current session agent calls the tool itself; returns `{ submitted: true }` (409 without an active agent). The panel uses `/autoharness/api/v2/start`, which is effect-scoped so a plugin hot reload can replace its handler |
 
@@ -139,7 +172,7 @@ Not implemented (kept in [docs/DESIGN.md](docs/DESIGN.md) as the original design
 No build step: the host half is plain ESM (`index.js`), the client half is a browser module (`client.js`) loaded by the DSH client loader.
 
 ```bash
-npm test          # plan tree + integration + panel + host route + verdict harnesses
+npm test          # plan tree + integration + panel + host route + verdict + responsive/a11y harnesses
 npm run preview   # render the detail page to test/out/run-detail.html
 ```
 
@@ -147,9 +180,10 @@ npm run preview   # render the detail page to test/out/run-detail.html
 |---|---|
 | `test/plan-tree.mjs` | Pure plan-tree logic with a scripted fake planner: parse aliases/fences/arrays, leaf-vs-split decision, depth/budget/leaf-cap stops, no truncation, id uniqueness, status rollup, legacy migration, panel view (no duplicated leaf id) |
 | `test/integration-recursive.mjs` | Real `autoharness_run` loop with fake subagents: recursive split → serial leaf execution, sibling failure does not block, rollup → run status, over-cap leaves skipped then completed on resume, execution-budget exhaustion keeps pending leaves, resume skips done, legacy migration, half-tree replanning, `syncPlanState` panel derivation |
-| `test/panel-harness.mjs` | Panel rendering and navigation with a minimal React shim + fake `fetch`: task list, done/running/error/interrupted/tree detail, no duplicate leaf row, polling does not overwrite the selected run, back navigation |
+| `test/panel-harness.mjs` | Panel rendering and navigation with a minimal React shim + fake `fetch`: task list, done/running/error/interrupted/tree detail, no duplicate leaf row, polling does not overwrite the selected run, back navigation; empty-task / HTTP 409 / network error / waiting / auto-jump wizard states; two-step delete; loading and empty list placeholders; leaf progress fixtures (list + detail); polling stays active only for live runs |
 | `test/host-routes.mjs` | Host web routes with a temp `HOME` copy of the run file: route registration, list/detail, 404, startup `interrupted` marking, file left untouched elsewhere |
 | `test/verdict.mjs` | `judgeVerdict` regression cases (VERDICT line, MAIN_EXIT, negative tests) |
+| `test/responsive-a11y.mjs` | Renders home/list/detail/wizard through `render-preview`, then statically checks overflow containers, `:focus-visible`, `aria-label`s and focusable markup at 375×900; when Chrome/Edge/Chromium is available it also measures `scrollWidth <= clientWidth` and real Tab/focus behaviour over CDP (no extra dependency; browser part is skipped cleanly when no browser is installed) |
 
 To try the tests against your own history:
 
@@ -171,6 +205,22 @@ dsh-autoharness/
 ├─ docs/                 # architecture, original design notes, screenshots
 └─ test/                 # no-browser harnesses + fixtures
 ```
+
+## FAQ
+
+### How do I resume a run?（如何续跑）
+
+A run that ended as `partial` or `error` does not retry by itself: terminal runs stop polling, and the panel never calls `resume` for you. Open the task in the panel — the **Failure & resume** card lists the failed leaves with the verifier's reason and the reflector's suggestion, the pending leaves (`overCap` or budget-exhausted), the `runId`, and a **复制 runId** button. Then tell the agent:
+
+> 续跑 run-mx1a2b3c-d4e
+
+or call the tool directly with `{"resume": "run-mx1a2b3c-d4e"}`. `resume` skips every completed leaf subtree, starts a fresh subagent budget, clears `overCap`, and executes only the failed and pending leaves. A `done` run with nothing failed or pending shows no resume card.
+
+### How do I watch progress?（如何看进度）
+
+- **In the panel** — open **AutoHarness** in the right sidebar while a run is active. The home live card has **查看进度 →**; the task list and the task detail both show a leaf progress bar (`已完成 N/M 叶子 · %`), the current leaf display id, run duration, failed leaves and warnings.
+- **Behind it** — the detail page polls `/autoharness/api/state?run=<runId>` every 2.5 s, the list polls `/autoharness/api/v1/runs` every 4 s, and polling stops as soon as the run reaches `done` / `partial` / `error` / `interrupted`; selecting the run again restarts it.
+- **Your own dashboard** — the same numbers are in the [HTTP API](#http-api): `leafTotal`, `leafDone`, `leafFail`, `leafPercent`, `durationMs`.
 
 ## Contributing
 

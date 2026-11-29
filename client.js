@@ -12,18 +12,18 @@ window.__ModuleLoader__.load({
     var PANEL_ID = "autoharness";
 
     var CSS = [
-      ".ah { --background:#0a0a12; --foreground:#f2f2f7; --card:#14141f; --border:#26263a; --border-strong:#3a3a58; --secondary:#1b1b28; --muted-foreground:#a0a0b8; --subtle-foreground:#7d7d95; --primary:#8b5cf6; --primary-2:#22d3ee; --primary-foreground:#0a0a12; --destructive:#fb7185; --ring:#6d5ce0; --radius:14px; --radius-sm:10px; --s1:var(--card); --s2:var(--secondary); --s3:#242434; --line:var(--border); --line2:var(--border-strong); --text:var(--foreground); --muted:var(--muted-foreground); --faint:var(--subtle-foreground); --accent:var(--primary); --accent-ink:var(--primary-foreground); --ok:#34d399; --fail:#fb7185; --warn:#fbbf24; --info:#7dd3fc; background:var(--background); color:var(--foreground); font-family:'Inter','PingFang SC','HarmonyOS Sans SC','Microsoft YaHei',system-ui,sans-serif; font-size:13px; line-height:1.55; color-scheme:dark; -webkit-font-smoothing:antialiased; }",
+      ".ah { --background:#0a0a12; --foreground:#f2f2f7; --card:#14141f; --border:#26263a; --border-strong:#3a3a58; --secondary:#1b1b28; --muted-foreground:#a0a0b8; --subtle-foreground:#7d7d95; --primary:#8b5cf6; --primary-2:#22d3ee; --primary-foreground:#0a0a12; --destructive:#fb7185; --ring:#6d5ce0; --radius:14px; --radius-sm:10px; --s1:var(--card); --s2:var(--secondary); --s3:#242434; --line:var(--border); --line2:var(--border-strong); --text:var(--foreground); --muted:var(--muted-foreground); --faint:var(--subtle-foreground); --accent:var(--primary); --accent-ink:var(--primary-foreground); --ok:#34d399; --fail:#fb7185; --warn:#fbbf24; --info:#7dd3fc; background:var(--background); color:var(--foreground); font-family:'Inter','PingFang SC','HarmonyOS Sans SC','Microsoft YaHei',system-ui,sans-serif; font-size:13px; line-height:1.55; color-scheme:dark; -webkit-font-smoothing:antialiased; min-width:0; max-width:100%; }",
       ".ah * { box-sizing:border-box; margin:0; }",
-      ".ah .mono { font-family:'JetBrains Mono',ui-monospace,'SF Mono',Consolas,monospace; font-size:12px; font-variant-numeric:tabular-nums; letter-spacing:-.01em; }",
-      ".ah .h { display:flex; align-items:center; justify-content:space-between; gap:8px; }",
+      ".ah .mono { font-family:'JetBrains Mono',ui-monospace,'SF Mono',Consolas,monospace; font-size:12px; font-variant-numeric:tabular-nums; letter-spacing:-.01em; overflow-wrap:anywhere; }",
+      ".ah .h { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; row-gap:6px; min-width:0; }",
       ".ah .title { font-size:15px; font-weight:700; letter-spacing:-.01em; display:flex; align-items:center; gap:8px; color:var(--foreground); }",
       ".ah .title > svg:first-child { background:linear-gradient(135deg,var(--primary),var(--primary-2)); border-radius:7px; padding:3px; color:var(--primary-foreground); flex:none; }",
       ".ah .ver { font-family:'JetBrains Mono',ui-monospace,Consolas,monospace; font-size:12px; color:var(--subtle-foreground); white-space:nowrap; }",
-      ".ah .stages { display:flex; gap:2px; margin-top:14px; padding:3px; background:var(--secondary); border-radius:var(--radius); }",
-      ".ah .stage { flex:1; padding:6px 2px; text-align:center; font-size:12px; color:var(--muted-foreground); border-radius:var(--radius-sm); cursor:pointer; transition:background .12s,color .12s,border-color .12s; white-space:nowrap; border:1px solid transparent; }",
+      ".ah .stages { display:flex; gap:2px; margin-top:14px; padding:3px; background:var(--secondary); border-radius:var(--radius); overflow-x:auto; max-width:100%; min-width:0; }",
+      ".ah .stage { flex:1; padding:6px 2px; text-align:center; font-size:12px; font-family:inherit; color:var(--muted-foreground); border-radius:var(--radius-sm); cursor:pointer; transition:background .12s,color .12s,border-color .12s; white-space:nowrap; border:1px solid transparent; background:transparent; min-width:0; overflow:hidden; text-overflow:ellipsis; }",
       ".ah .stage.on { background:var(--card); color:var(--foreground); font-weight:600; border-color:var(--border-strong); }",
       ".ah .stage.done { color:var(--muted-foreground); }",
-      ".ah .card { margin-top:12px; padding:16px; background:var(--card); border:1px solid var(--border); border-radius:var(--radius); transition:transform .15s,border-color .15s,box-shadow .15s; }",
+      ".ah .card { margin-top:12px; padding:16px; background:var(--card); border:1px solid var(--border); border-radius:var(--radius); transition:transform .15s,border-color .15s,box-shadow .15s; min-width:0; max-width:100%; }",
       ".ah .card:hover { border-color:var(--border-strong); }",
       ".ah .card.accent { position:relative; overflow:hidden; border-color:transparent; background:linear-gradient(160deg,#191927,var(--card) 62%); }",
       ".ah .card.accent::before { content:''; position:absolute; inset:0; border-radius:var(--radius); padding:1px; background:linear-gradient(135deg,var(--primary),var(--primary-2)); -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0); -webkit-mask-composite:xor; mask-composite:exclude; pointer-events:none; }",
@@ -41,8 +41,8 @@ window.__ModuleLoader__.load({
       ".ah .btn.g { background:var(--secondary); border-color:var(--border); color:var(--foreground); }",
       ".ah .btn.g:hover { border-color:var(--border-strong); background:var(--card); }",
       ".ah .btn[disabled] { opacity:.4; cursor:not-allowed; }",
-      ".ah .row { display:flex; gap:8px; }",
-      ".ah .row > * { flex:1; }",
+      ".ah .row { display:flex; gap:8px; min-width:0; }",
+      ".ah .row > * { flex:1; min-width:0; }",
       ".ah .pill { display:inline-flex; align-items:center; gap:5px; padding:2px 10px; border-radius:999px; font-size:12px; font-weight:600; line-height:1.7; white-space:nowrap; border:1px solid var(--border); background:var(--secondary); color:var(--muted-foreground); }",
       ".ah .dot { width:6px; height:6px; border-radius:50%; flex:none; }",
       ".ah .p-ok { background:rgba(52,211,153,.12); border-color:rgba(52,211,153,.3); color:#34d399; }",
@@ -50,26 +50,33 @@ window.__ModuleLoader__.load({
       ".ah .p-run { background:rgba(125,211,252,.12); border-color:rgba(125,211,252,.3); color:#7dd3fc; }",
       ".ah .p-warn { background:rgba(251,191,36,.12); border-color:rgba(251,191,36,.3); color:#fbbf24; }",
       ".ah .p-q { background:var(--secondary); color:var(--subtle-foreground); }",
-      ".ah .tree { display:flex; flex-direction:column; gap:2px; }",
-      ".ah .trow { display:flex; align-items:flex-start; gap:7px; padding:7px 8px; border-radius:9px; cursor:pointer; transition:background .12s, box-shadow .12s; }",
+      ".ah .tree { display:flex; flex-direction:column; gap:2px; overflow-x:auto; max-width:100%; min-width:0; }",
+      ".ah .trow { display:flex; align-items:flex-start; gap:7px; padding:7px 8px; border-radius:9px; cursor:pointer; transition:background .12s, box-shadow .12s; min-width:0; max-width:100%; }",
       ".ah .trow:hover { background:var(--secondary); }",
       ".ah .trow.sel { background:var(--secondary); box-shadow:inset 0 0 0 1px var(--accent); }",
       ".ah .trow.root { background:var(--secondary); cursor:default; }",
       ".ah .trow.root .ttext { font-weight:600; }",
       ".ah .chev { flex:none; width:12px; color:var(--faint); font-size:10px; line-height:18px; text-align:center; }",
-      ".ah .tid { flex:none; font-family:'JetBrains Mono',ui-monospace,Consolas,monospace; font-weight:700; font-size:11px; line-height:18px; }",
-      ".ah .ttext { flex:1; min-width:0; font-size:12px; line-height:1.5; word-break:break-word; }",
+      ".ah .tid { flex:none; font-family:'JetBrains Mono',ui-monospace,Consolas,monospace; font-weight:700; font-size:11px; line-height:18px; max-width:46%; overflow-wrap:anywhere; }",
+      ".ah .ttext { flex:1; min-width:0; font-size:12px; line-height:1.5; word-break:break-word; overflow-wrap:anywhere; }",
       ".ah .tmeta { flex:none; display:flex; align-items:center; gap:6px; }",
       ".ah .tincs { margin-left:19px; border-left:1px solid var(--line); padding-left:11px; margin-top:2px; display:flex; flex-direction:column; gap:2px; }",
       ".ah .tbar { height:3px; border-radius:2px; background:var(--secondary); overflow:hidden; margin-top:5px; }",
       ".ah .tbar > i { display:block; height:100%; background:var(--ok); }",
+      ".ah .pbar { height:6px; border-radius:999px; background:var(--secondary); overflow:hidden; }",
+      ".ah .pbar > i { display:block; height:100%; border-radius:999px; background:linear-gradient(90deg,var(--primary),var(--primary-2)); transition:width .25s; }",
+      ".ah .pleaf { display:flex; flex-wrap:wrap; gap:2px 12px; margin-top:8px; font-size:12px; }",
       ".ah .tdot { flex:none; width:7px; height:7px; border-radius:50%; margin-top:6px; }",
       ".ah .tgoal { flex:1; min-width:0; font-size:12px; line-height:1.45; max-height:35px; overflow:hidden; }",
-      ".ah .mapstrip { display:flex; align-items:center; gap:5px; overflow-x:auto; padding:2px 0; }",
+      ".ah .mapstrip { display:flex; align-items:center; gap:5px; overflow-x:auto; padding:2px 0; max-width:100%; min-width:0; }",
       ".ah .mchip { flex:none; display:flex; align-items:center; gap:5px; padding:2px 8px; border:1px solid var(--border); border-radius:999px; background:var(--secondary); font-size:11px; white-space:nowrap; }",
       ".ah .mchip b { font-family:'JetBrains Mono',ui-monospace,Consolas,monospace; font-weight:600; color:var(--subtle-foreground); }",
       ".ah .mdot { width:6px; height:6px; border-radius:50%; flex:none; }",
       ".ah .marrow { color:var(--faint); font-size:10px; flex:none; }",
+      ".ah .mapcanvas { margin-top:8px; max-height:300px; overflow:auto; max-width:100%; min-width:0; }",
+      ".ah .mapcanvas svg { display:block; }",
+      ".ah :focus-visible { outline:2px solid var(--ring); outline-offset:2px; }",
+      ".ah .btn:focus-visible, .ah .stage:focus-visible, .ah .trow:focus-visible, .ah .node:focus-visible, .ah .card[role='button']:focus-visible, .ah g[role='button']:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }",
       ".ah .ok { color:var(--ok); } .ah .fail { color:var(--fail); } .ah .info { color:var(--info); } .ah .muted { color:var(--muted-foreground); } .ah .faint { color:var(--subtle-foreground); }",
       ".ah .dag { display:flex; flex-direction:column; }",
       ".ah .layer { display:flex; align-items:center; gap:10px; }",
@@ -207,11 +214,26 @@ window.__ModuleLoader__.load({
         h("path", { d: "M21 12a9 9 0 1 1-2.64-6.36" }), h("path", { d: "M21 3v6h-6" }));
     }
 
+    // 键盘激活：clickable 的 div / SVG 节点用 Enter / Space 触发，和原生 button 一致。
+    // （原生 <button> 自带 Tab/Enter/Space，不需要这个；这里只给非 button 的语义元素用。）
+    function keyActivate(fn) {
+      return function (ev) {
+        if (!ev || !ev.key) return;
+        if (ev.key !== "Enter" && ev.key !== " " && ev.key !== "Spacebar") return;
+        ev.preventDefault();
+        fn(ev);
+      };
+    }
+
     function StageBar(cur, onPick) {
       var labels = ["需求", "优化", "计划", "执行", "交付"];
-      return h("div", { className: "stages" }, labels.map(function (lb, i) {
-        return h("div", {
+      return h("div", { className: "stages", role: "tablist", "aria-label": "任务五阶段" }, labels.map(function (lb, i) {
+        return h("button", {
+          type: "button",
           key: i,
+          role: "tab",
+          "aria-selected": i === cur ? "true" : "false",
+          "aria-label": "步骤 " + (i + 1) + "：" + lb,
           className: "stage" + (i === cur ? " on" : (i < cur ? " done" : "")),
           style: onPick ? { cursor: "pointer" } : null,
           onClick: onPick ? function () { onPick(i); } : undefined,
@@ -258,6 +280,37 @@ window.__ModuleLoader__.load({
       if (s < 60) return s + " 秒";
       var m = Math.floor(s / 60);
       return m + " 分 " + (s % 60) + " 秒";
+    }
+
+    // 叶子进度：优先用 /v1/runs 的汇总字段（leafTotal / leafDone / leafFail / leafPercent），
+    // 老数据没有这些字段时回退 planCount，列表不会因为缺字段而空掉。
+    function leafStatsOf(run) {
+      var total = typeof run.leafTotal === "number"
+        ? run.leafTotal
+        : (run.planCount != null ? run.planCount : (run.plan || []).length);
+      var done = typeof run.leafDone === "number" ? run.leafDone : 0;
+      var fail = typeof run.leafFail === "number" ? run.leafFail : 0;
+      var percent = typeof run.leafPercent === "number"
+        ? run.leafPercent
+        : (total ? Math.round((done / total) * 100) : 0);
+      return { total: total, done: done, fail: fail, percent: percent };
+    }
+
+    // 运行时长：运行中按「最近一次更新」计时（列表 4s 刷新一次），结束后停在最终 updatedAt。
+    function runDurationText(run) {
+      var ms = typeof run.durationMs === "number"
+        ? run.durationMs
+        : (run.createdAt && run.updatedAt ? run.updatedAt - run.createdAt : 0);
+      if (!ms || ms <= 0) {
+        return run.status === "planning" || run.status === "executing" || run.status === "running" ? "进行中" : "—";
+      }
+      return fmtSpan(run.createdAt, run.createdAt + ms) || "—";
+    }
+
+    // run 是否还在跑：只有这三种状态值得继续 /state 轮询，其余（done / partial / fail /
+    // error / interrupted）都是终态，轮询应当停下。
+    function isLiveStatus(st) {
+      return st === "planning" || st === "executing" || st === "running";
     }
 
     // error / stack 可能是字符串，也可能是对象（老数据里存成了 "[object Object]"）
@@ -518,7 +571,7 @@ window.__ModuleLoader__.load({
             var info = stepInfo(x.nodeId || x.id);
             var infoLine = info || (st2 === "running" ? "执行中…" : "");
             var isSel = x.id === sel;
-            nodes.push(h("g", { key: "n-" + x.id, style: { cursor: "pointer" }, onClick: function () { setSel(sel === x.id ? null : x.id); } },
+            nodes.push(h("g", { key: "n-" + x.id, role: "button", tabIndex: 0, "aria-label": "增量节点 " + x.id, style: { cursor: "pointer" }, onClick: function () { setSel(sel === x.id ? null : x.id); }, onKeyDown: keyActivate(function () { setSel(sel === x.id ? null : x.id); }) },
               h("rect", { x: x2, y: iy, width: IW, height: IH, rx: 7, fill: c2 + "1a", stroke: isSel ? c2 : c2 + "73", strokeWidth: isSel ? 2 : 1 }),
               h("circle", { cx: x2 + 9, cy: iy + 12, r: 2.5, fill: c2 }),
               h("text", { x: x2 + 16, y: iy + 12, fill: "var(--foreground)", fontSize: 8.5, fontWeight: 700, fontFamily: "JetBrains Mono, ui-monospace, Consolas, monospace" }, x.id),
@@ -555,21 +608,21 @@ window.__ModuleLoader__.load({
       var modeLabel = mode === "mini" ? "迷你" : mode === "compact" ? "紧凑" : "标准";
       var sizeBtns = ["mini", "compact", "full"].map(function (k) {
         var lb = k === "mini" ? "迷你" : k === "compact" ? "紧凑" : "标准";
-        return h("button", { type: "button", key: k, className: "btn " + (mode === k ? "p" : "g"), style: { padding: "4px 12px", fontSize: 12 }, onClick: function () { setSize(k); } }, lb);
+        return h("button", { type: "button", key: k, "aria-label": "导图大小：" + lb, className: "btn " + (mode === k ? "p" : "g"), style: { padding: "4px 12px", fontSize: 12 }, onClick: function () { setSize(k); } }, lb);
       });
       return h("div", { className: "card", style: { marginTop: 10, padding: "8px 10px 10px" } },
         h("div", { className: "h", style: { marginBottom: 6 } },
           h("span", { className: "label", style: { margin: 0 } }, "思维导图"),
-          h("button", { type: "button", className: "btn g", style: { padding: "2px 8px", fontSize: 11 }, onClick: function () { setOpen(!open); } }, open ? "收起导图" : "展开导图")),
+          h("button", { type: "button", "aria-label": open ? "收起思维导图" : "展开思维导图", className: "btn g", style: { padding: "2px 8px", fontSize: 11 }, onClick: function () { setOpen(!open); } }, open ? "收起导图" : "展开导图")),
         strip,
-        open ? h("div", { style: { marginTop: 8, maxHeight: 300, overflow: "auto" } }, h("svg", { viewBox: "0 0 " + W + " " + H, style: { width: (zoom * 100) + "%", height: "auto", display: "block" } }, edges, nodes)) : null,
+        open ? h("div", { className: "mapcanvas" }, h("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "思维导图：需求到阶段与增量", style: { width: (zoom * 100) + "%", height: "auto", display: "block" } }, edges, nodes)) : null,
         chainCard,
         open ? h("div", { style: { marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--line)", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" } },
           h("span", { className: "mono faint", style: { fontSize: 11 } }, "大小"),
           sizeBtns,
           h("span", { className: "mono", style: { fontSize: 11, marginLeft: "auto", minWidth: 34, textAlign: "center" } }, Math.round(zoom * 100) + "%"),
-          h("button", { type: "button", className: "btn g", style: { padding: "3px 9px", fontSize: 13 }, onClick: function () { setZoom(Math.max(0.5, Math.round((zoom - 0.1) * 10) / 10)); } }, "－"),
-          h("button", { type: "button", className: "btn g", style: { padding: "3px 9px", fontSize: 13 }, onClick: function () { setZoom(Math.min(1, Math.round((zoom + 0.1) * 10) / 10)); } }, "＋"),
+          h("button", { type: "button", "aria-label": "缩小思维导图", className: "btn g", style: { padding: "3px 9px", fontSize: 13 }, onClick: function () { setZoom(Math.max(0.5, Math.round((zoom - 0.1) * 10) / 10)); } }, "－"),
+          h("button", { type: "button", "aria-label": "放大思维导图", className: "btn g", style: { padding: "3px 9px", fontSize: 13 }, onClick: function () { setZoom(Math.min(1, Math.round((zoom + 0.1) * 10) / 10)); } }, "＋"),
           h("span", { className: "mono faint", style: { fontSize: 11 } }, "当前 " + modeLabel)) : null);
     }
 
@@ -607,7 +660,7 @@ window.__ModuleLoader__.load({
         var folded = !!collapsed[g.id];
         var done = g.items.filter(function (x) { return stOf(x) === "done"; }).length;
         var pct = g.items.length ? Math.round(done / g.items.length * 100) : 0;
-        rows.push(h("div", { key: "p-" + g.id, className: "trow", onClick: function () { toggle(g.id); } },
+        rows.push(h("div", { key: "p-" + g.id, className: "trow", role: "button", tabIndex: 0, "aria-expanded": folded ? "false" : "true", "aria-label": "阶段 " + g.id + " · " + g.title + (folded ? "（已收起）" : "（已展开）"), onClick: function () { toggle(g.id); }, onKeyDown: keyActivate(function () { toggle(g.id); }) },
           h("span", { className: "chev" }, folded ? "▸" : "▾"),
           h("span", { className: "tid" }, g.id),
           h("span", { className: "ttext" }, g.title,
@@ -624,7 +677,7 @@ window.__ModuleLoader__.load({
         }
         rows.push(h("div", { key: "i-" + g.id, className: "tincs" }, g.items.map(function (x) {
           var st = stOf(x);
-          return h("div", { key: x.id, className: "trow" + (x.id === focusId ? " sel" : ""), onClick: function () { setSel(sel === x.id ? null : x.id); } },
+          return h("div", { key: x.id, className: "trow" + (x.id === focusId ? " sel" : ""), role: "button", tabIndex: 0, "aria-label": "增量 " + x.id + " · " + (x.goal || ""), onClick: function () { setSel(sel === x.id ? null : x.id); }, onKeyDown: keyActivate(function () { setSel(sel === x.id ? null : x.id); }) },
             h("span", { className: "tdot", style: { background: stColor(st) } }),
             h("span", { className: "tid" }, x.id),
             h("span", { className: "tgoal" }, x.goal || ""),
@@ -636,7 +689,7 @@ window.__ModuleLoader__.load({
         h("div", { className: "h", style: { marginBottom: 8 } },
           h("span", { className: "label", style: { margin: 0 } }, "计划与进度"),
           h("span", { className: "mono faint" }, "点阶段展开 / 收起")),
-        h("div", { className: "tree" },
+        h("div", { className: "tree", "aria-label": "计划与进度（阶段可展开 / 收起）" },
           h("div", { className: "trow root" },
             h("span", { className: "tid" }, "需求"),
             h("span", { className: "ttext" }, run.task || "(无任务描述)"),
@@ -699,8 +752,146 @@ window.__ModuleLoader__.load({
       manual: "没有脚本，按最佳判断并标注不确定点",
     };
 
+    // ---- 失败叶子 / 失败原因 / 续跑提示（P6）----
+    // 这里只做展示与「复制 runId」，不触发任何自动 resume / retry：续跑必须由用户手动发起。
+    // 执行轨迹里提到某个叶子 id 的步骤；id 按独立 token 匹配，避免 P1 命中 P10。
+    function stepMentionsId(label, id) {
+      var text = String(label || "");
+      if (!id || text.indexOf(id) < 0) return false;
+      var esc = String(id).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp("(^|[^A-Za-z0-9])" + esc + "($|[^0-9])").test(text);
+    }
+
+    // verifier 的 detail 形如「VERDICT: FAIL｜<理由>」，摘要只保留理由部分。
+    function cleanVerdictDetail(detail) {
+      return String(detail || "")
+        .replace(/^\s*VERDICT\s*:\s*(?:PASS|FAIL)\s*[｜|]?\s*/i, "")
+        .replace(/^[—–]\s*/, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    // 一个失败叶子的原因：最后一次失败的「验证 <id>」→「反思 <id>」建议 →「放弃 <id>」。
+    function failureReasonOf(run, leafId) {
+      var steps = run.steps || [];
+      var verify = null, reflect = null, gaveUp = null;
+      steps.forEach(function (s) {
+        if (!s || !stepMentionsId(s.label, leafId)) return;
+        if (/放弃/.test(String(s.label || ""))) { gaveUp = s; return; }
+        if (s.agent === "reflector") { reflect = s; return; }
+        if (s.agent === "verifier" && s.status === "fail") verify = s;
+      });
+      return {
+        reason: (verify ? cleanVerdictDetail(verify.detail) : "") || (gaveUp ? String(gaveUp.detail || "") : "") || "验证未通过（执行轨迹里没有记录具体原因）",
+        suggestion: reflect ? String(reflect.detail || "") : "",
+        gaveUp: gaveUp ? String(gaveUp.detail || "") : "",
+      };
+    }
+
+    // 复制 runId：优先 navigator.clipboard；不可用时降级到临时 textarea + execCommand("copy")；
+    // 两条路都失败返回 false，由按钮提示用户手动选中 runId。
+    function copyTextToClipboard(text) {
+      function legacyCopy() {
+        try {
+          if (typeof document === "undefined" || !document || typeof document.createElement !== "function") return false;
+          var body = document.body;
+          if (!body || typeof body.appendChild !== "function") return false;
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.top = "-1000px";
+          ta.style.opacity = "0";
+          body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          if (typeof ta.setSelectionRange === "function") ta.setSelectionRange(0, String(text).length);
+          var ok = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+          body.removeChild(ta);
+          return !!ok;
+        } catch (e) {
+          return false;
+        }
+      }
+      try {
+        if (typeof navigator !== "undefined" && navigator && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          return Promise.resolve(navigator.clipboard.writeText(text)).then(
+            function () { return true; },
+            function () { return legacyCopy(); }
+          );
+        }
+      } catch (e) {
+        /* clipboard API 不可用 → 走 execCommand 降级 */
+      }
+      return Promise.resolve(legacyCopy());
+    }
+
+    function copyRunIdWithFeedback(runId, ev) {
+      var btn = ev && ev.currentTarget ? ev.currentTarget : null;
+      return copyTextToClipboard(runId).then(function (ok) {
+        if (btn) btn.textContent = ok ? "已复制 runId" : "复制失败，请手动选择 runId";
+        return ok;
+      });
+    }
+
+    // 失败 / partial / error 的 run 详情：失败叶子列表 + 失败原因摘要 + 手动续跑说明。
+    // 没有失败叶子也没有 pending 叶子、且 run 不是失败态时不渲染。
+    function renderFailureResume(run, fallbackLeaves, stOf) {
+      // plan 是叶子扁平视图（真实叶子 id + 状态）；旧 run 没有 plan 时退回详情里的增量列表。
+      var leaves = run.plan && run.plan.length ? run.plan : (fallbackLeaves || []);
+      var failed = leaves.filter(function (x) { return stOf(x) === "fail"; });
+      var pending = leaves.filter(function (x) { return stOf(x) === "pending"; });
+      var failedRun = run.status === "error" || run.status === "partial";
+      if (!failed.length && !pending.length && !failedRun) return null;
+
+      var reasons = failed.map(function (leaf) {
+        return { id: leaf.id, goal: leaf.goal || "", verify: leaf.verify || "", info: failureReasonOf(run, leaf.id) };
+      });
+      var summary = reasons.slice(0, 3).map(function (r) { return r.id + "：" + r.info.reason; }).join("；");
+
+      var resumeBlock = h("div", { style: { marginTop: 10, padding: 10, background: "var(--secondary)", borderRadius: 8 } },
+        h("div", { className: "label", style: { marginBottom: 6 } }, "续跑（手动）"),
+        h("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" } },
+          h("code", { className: "mono", style: { flex: 1, minWidth: 0, padding: "6px 8px", background: "var(--card)", border: "1px solid var(--border-strong)", borderRadius: 6, wordBreak: "break-all", userSelect: "all" } }, run.runId),
+          h("button", { className: "btn g", style: { flex: "none", padding: "5px 10px", fontSize: 12 }, "aria-label": "复制 runId", onClick: function (ev) { copyRunIdWithFeedback(run.runId, ev); } }, "复制 runId")),
+        h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 11.5, lineHeight: 1.7, wordBreak: "break-word" } },
+          "在对话里说「续跑 " + run.runId + "」或「resume " + run.runId + "」，Agent 会调用 autoharness_run 并传 resume=\"" + run.runId + "\"：跳过已完成子树，只重跑失败和 pending 的叶子（新一轮预算，会清除 overCap 标记）。"),
+        h("div", { className: "mono faint", style: { marginTop: 4, fontSize: 11.5, lineHeight: 1.7 } },
+          "不会自动重试：终态后轮询已停止，页面不会自动 resume / retry；需要你手动发起续跑。"));
+
+      return h("div", { className: "card", style: { marginTop: 10, borderColor: "var(--fail)" } },
+        h("div", { className: "h", style: { marginBottom: 8 } },
+          h("span", { className: "label", style: { margin: 0, color: "var(--fail)" } }, "失败叶子与续跑"),
+          h("span", { className: "mono faint" }, "失败 " + failed.length + " · 未执行 " + pending.length)),
+        failed.length
+          ? h("div", null,
+              h("div", { className: "mono", style: { fontSize: 12, lineHeight: 1.6, wordBreak: "break-word", color: "var(--fail)" } },
+                "失败原因摘要：" + summary + (failed.length > 3 ? "；另有 " + (failed.length - 3) + " 个失败叶子" : "")),
+              reasons.map(function (r) {
+                return h("div", { key: "fail-" + r.id, style: { marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--line)" } },
+                  h("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
+                    h("span", { className: "mono fail", style: { fontWeight: 700, flex: "none", minWidth: 44 } }, r.id),
+                    h("span", { style: { flex: 1, minWidth: 0, fontSize: 12.5, wordBreak: "break-word" } }, r.goal || "(无目标描述)"),
+                    h("span", { className: "pill p-fail" }, "失败")),
+                  r.verify ? h("div", { className: "mono faint", style: { marginTop: 3, fontSize: 11.5, wordBreak: "break-word" } }, "验收：" + r.verify) : null,
+                  h("div", { className: "mono fail", style: { marginTop: 3, fontSize: 11.5, lineHeight: 1.6, wordBreak: "break-word" } }, "原因：" + r.info.reason),
+                  r.info.suggestion ? h("div", { className: "mono faint", style: { marginTop: 3, fontSize: 11.5, lineHeight: 1.6, wordBreak: "break-word" } }, "反思建议：" + r.info.suggestion) : null,
+                  r.info.gaveUp ? h("div", { className: "mono faint", style: { marginTop: 2, fontSize: 11.5 } }, "结果：" + r.info.gaveUp) : null);
+              }))
+          : h("div", { className: "mono faint", style: { fontSize: 12, marginTop: 2 } }, "没有失败的叶子。"),
+        pending.length
+          ? h("div", { style: { marginTop: 8 } },
+              h("div", { className: "label", style: { marginBottom: 4 } }, "未执行（pending）· " + pending.length),
+              h("div", { className: "mono faint", style: { fontSize: 11.5, lineHeight: 1.6, wordBreak: "break-word" } },
+                pending.slice(0, 8).map(function (x) { return x.id; }).join(" · ") + (pending.length > 8 ? " 等 " + pending.length + " 个" : "") + "（超限或预算耗尽，续跑会重新执行）"))
+          : null,
+        resumeBlock);
+    }
+
     function renderRunDetail(run, opts) {
       var cls = opts.cls, pad = opts.pad, onBack = opts.onBack, onDelete = opts.onDelete;
+      var confirmDelete = !!opts.confirmDelete;
+      var onConfirmDelete = opts.onConfirmDelete, onCancelDelete = opts.onCancelDelete;
       var sel = opts.sel, setSel = opts.setSel;
       var steps = run.steps || [];
       var phases = run.phases || [];
@@ -755,6 +946,25 @@ window.__ModuleLoader__.load({
           h("div", { className: "mono", style: { fontSize: 22, fontWeight: 700, color: color || "var(--foreground)" } }, value),
           h("div", { className: "mono faint", style: { fontSize: 12, marginTop: 2 } }, label));
       };
+      // 叶子进度：已完成/总叶子数 · 百分比 · 当前叶子（展示 id）· 运行时长 · 失败数 · 告警数。
+      // 失败数按叶子算（stOf 会把 pending 叶子用执行轨迹反推），和「步失败」是不同口径。
+      var leafProgress = doneIncs + "/" + totalIncs;
+      var leafPercent = totalIncs ? Math.round((doneIncs / totalIncs) * 100) : 0;
+      var currentLeafId = currentDisplay || run.current || "—";
+      var durationText = runDurationText(run);
+      var failCount = counted.filter(function (x) { return stOf(x) === "fail"; }).length;
+      var warnCount = warnings.length;
+      var progressCard = h("div", { className: "card", style: { marginTop: 12 } },
+        h("div", { className: "h", style: { marginBottom: 8 } },
+          h("span", { className: "label", style: { margin: 0 } }, "叶子进度"),
+          h("span", { className: "mono", style: { fontSize: 13, fontWeight: 700 } }, leafPercent + "%")),
+        h("div", { className: "pbar" }, h("i", { style: { width: leafPercent + "%" } })),
+        h("div", { className: "pleaf mono faint" },
+          h("span", null, "已完成 " + leafProgress + " 叶子"),
+          h("span", null, "当前叶子 " + currentLeafId),
+          h("span", null, "运行时长 " + durationText),
+          h("span", { className: failCount ? "fail" : "" }, "失败 " + failCount),
+          h("span", { style: { color: warnCount ? "var(--warn)" : undefined } }, "告警 " + warnCount)));
       var stats = h("div", { style: { display: "flex", gap: 10, marginTop: 12 } },
         statCard(doneIncs + "/" + totalIncs, "增量通过", doneIncs === totalIncs && totalIncs ? "var(--ok)" : "var(--foreground)"),
         statCard(doneSteps, "步完成", "var(--ok)"),
@@ -778,6 +988,10 @@ window.__ModuleLoader__.load({
                 s.detail ? h("div", { className: "mono faint" }, s.detail) : null);
             })
           : h("div", { className: "muted", style: { fontSize: 12, padding: "8px 0" } }, "还没有执行记录"));
+
+      // 失败 / partial / error：失败叶子列表 + 原因摘要 + 手动续跑（含 runId 与复制按钮）。
+      // 只展示，不自动 resume / retry。
+      var failResumeCard = renderFailureResume(run, counted, stOf);
 
       var errorCard = run.error || run.stack
         ? h("div", { className: "card", style: { marginTop: 10, borderColor: "var(--fail)" } },
@@ -835,7 +1049,7 @@ window.__ModuleLoader__.load({
         : (!live
             ? h("div", { className: "card muted", style: { marginTop: 10, fontSize: 12 } }, "这次运行已经结束，下面保留完整执行轨迹。")
             : null);
-      var execStep = h("div", null, mindMap, currentCard, stats, stepsCard, tips);
+      var execStep = h("div", null, mindMap, currentCard, progressCard, stats, stepsCard, tips);
 
       // ⑤ 交付
       var planReview = h("div", { className: "card", style: { marginTop: 10 } },
@@ -867,11 +1081,20 @@ window.__ModuleLoader__.load({
           h("div", { className: "mono faint", style: { fontSize: 12, marginTop: 4 } },
             live ? "创建 " + fmtTime(run.createdAt) + " · 更新 " + fmtTime(run.updatedAt)
                  : "创建 " + fmtTime(run.createdAt) + (span ? " · 耗时 " + span : ""))),
+        progressCard,
         errorCard,
+        failResumeCard,
         planReview,
-        onDelete
-          ? h("button", { className: "btn g", style: { width: "100%", marginTop: 14, color: "var(--fail)" }, onClick: onDelete }, "删除这个任务")
-          : null);
+        confirmDelete
+          ? h("div", { className: "card", style: { marginTop: 14, borderColor: "var(--fail)" } },
+              h("div", { className: "label", style: { color: "var(--fail)", margin: 0 } }, "确认删除任务？"),
+              h("div", { className: "muted", style: { fontSize: 12, marginTop: 4, lineHeight: 1.6 } }, "删除后不可恢复；确认后会从任务列表移除。"),
+              h("div", { className: "row", style: { marginTop: 10 } },
+                h("button", { className: "btn p", "aria-label": "确认删除任务", onClick: onConfirmDelete }, "确认删除"),
+                h("button", { className: "btn g", "aria-label": "取消删除任务", onClick: onCancelDelete }, "取消")))
+          : onDelete
+            ? h("button", { className: "btn g", "aria-label": "删除任务 " + run.runId, style: { width: "100%", marginTop: 14, color: "var(--fail)" }, onClick: onDelete }, "删除这个任务")
+            : null);
 
       var body = cur === 0 ? demand : cur === 1 ? optimize : cur === 2 ? planStep : cur === 3 ? execStep : deliver;
 
@@ -926,10 +1149,62 @@ window.__ModuleLoader__.load({
       var submitErr = submitErrState[0], setSubmitErr = submitErrState[1];
       var pendingState = React.useState(null);
       var pendingTask = pendingState[0], setPendingTask = pendingState[1];
+      // 需求输入框的本地校验错误（空任务不提交，就地提示，不发请求）。
+      var needErrState = React.useState("");
+      var needErr = needErrState[0], setNeedErr = needErrState[1];
+      // 正在提交的同步锁：连点两下也不会发两次 start 请求（state 更新是异步的）。
+      var inflightRef = React.useRef(false);
+      // 列表首次加载 / 失败的重试与占位。
+      var runsLoadingState = React.useState(true);
+      var runsLoading = runsLoadingState[0], setRunsLoading = runsLoadingState[1];
+      var runsErrState = React.useState("");
+      var runsErr = runsErrState[0], setRunsErr = runsErrState[1];
+      // 删除确认：先记下要删的 runId，用户点「确认删除」才真正发 delete。
+      var delConfirmState = React.useState(null);
+      var delConfirm = delConfirmState[0], setDelConfirm = delConfirmState[1];
+
+      function taskValidationError() {
+        var task = String(need || "").trim();
+        if (!task) return "任务不能为空（空任务不提交）：请先输入一句任务描述。";
+        return "";
+      }
+
+      // 把 HTTP / 服务端错误翻译成面板里能直接看懂的中文提示。
+      function submitErrorText(x) {
+        var status = x && typeof x.status === "number" ? x.status : 0;
+        var serverMsg = x && x.d && x.d.error ? String(x.d.error) : "";
+        if (status === 409) {
+          return "没有活跃会话（HTTP 409，无可用 agent）：请先在对话里发一条消息，再从面板提交。"
+            + (serverMsg ? " 服务端：" + serverMsg : "");
+        }
+        if (status === 400) {
+          return "任务无效（HTTP 400）：" + (serverMsg || "服务端拒绝了这次提交，请检查任务描述后重试。");
+        }
+        if (status >= 500) {
+          return "服务端错误（HTTP " + status + "）：" + (serverMsg || "请稍后重试。");
+        }
+        return "提交失败（HTTP " + (status || "?") + "）：" + (serverMsg || "未知错误，请重试。");
+      }
+
+      function goOptimize() {
+        var invalid = taskValidationError();
+        if (invalid) { setNeedErr(invalid); setStage(0); return; }
+        setNeedErr("");
+        setStage(1);
+      }
 
       function submitWizard() {
+        // 防重复提交：同步锁 + 等待态双重兜底。
+        if (inflightRef.current) return;
         var task = String(need || "").trim();
-        if (!task) { setStage(0); return; }
+        var invalid = taskValidationError();
+        if (invalid) { setNeedErr(invalid); setStage(0); return; }
+        setNeedErr("");
+        if (pendingTask) {
+          setSubmitErr("任务已提交，正在等待开始；请勿重复提交。");
+          return;
+        }
+        inflightRef.current = true;
         setSubmitting(true);
         setSubmitErr("");
         fetch("/autoharness/api/v2/start", {
@@ -938,14 +1213,40 @@ window.__ModuleLoader__.load({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ task: task, type: type, acceptance: accept }),
         })
-          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+          .then(function (r) {
+            // 非 JSON 响应也转成可读错误，不把解析异常误报成网络错误。
+            return r.json().catch(function () { return null; }).then(function (d) {
+              return { ok: r.ok, status: r.status, d: d };
+            });
+          })
           .then(function (x) {
             setSubmitting(false);
-            if (!x.ok) { setSubmitErr((x.d && x.d.error) || "提交失败"); return; }
-            setPendingTask({ task: task, at: Date.now() });
+            inflightRef.current = false;
+            if (!x.ok) { setSubmitErr(submitErrorText(x)); return; }
+            var pending = { task: task, at: Date.now() };
+            pendingRef.current = pending;
+            setPendingTask(pending);
+            setSubmitErr("");
+            if (pollCtl.current) pollCtl.current.start();
             setStage(3);
           })
-          .catch(function (e) { setSubmitting(false); setSubmitErr(String((e && e.message) || e)); });
+          .catch(function (e) {
+            setSubmitting(false);
+            inflightRef.current = false;
+            setSubmitErr("网络错误：无法连接 AutoHarness 服务（" + ((e && e.message) || e) + "）。请确认网络和 DSH 宿主正常后重试。");
+          });
+      }
+
+      function requestDelete(runId) {
+        setDelConfirm(runId || null);
+      }
+      function cancelDelete() {
+        setDelConfirm(null);
+      }
+      function confirmDeleteRun() {
+        var id = delConfirm;
+        setDelConfirm(null);
+        deleteRun(id);
       }
 
       // 提交后：等这条 run 出现在 /state 轮询里，再切到它的五步页
@@ -953,6 +1254,7 @@ window.__ModuleLoader__.load({
         if (!pendingTask || !real || !real.runId) return;
         if (real.task !== pendingTask.task) return;
         if ((real.createdAt || 0) + 5000 < pendingTask.at) return;
+        pendingRef.current = null;
         setPendingTask(null);
         selRef.current = real.runId;
         setSelRunId(real.runId);
@@ -969,20 +1271,50 @@ window.__ModuleLoader__.load({
         setCollapsed(next);
       }
       var selRef = React.useRef(null);
+      // /state 轮询控制：运行中的 run 沿用 2.5s 轮询；state 变成 done / partial / fail
+      // 后停止轮询（清 timer）。提交新任务或切到运行中的 run 时再 start。
+      var pollCtl = React.useRef(null);
+      // 提交后等新 run 出现的窗口：此时即使读到旧 run 的终态也不能停轮询。
+      var pendingRef = React.useRef(null);
 
       React.useEffect(function () {
         var alive = true;
+        var timer = null;
+        function stopPolling() {
+          if (timer !== null) { clearInterval(timer); timer = null; }
+        }
         function tick() {
           var id = selRef.current;
           var url = id ? "/autoharness/api/state?run=" + encodeURIComponent(id) : "/autoharness/api/state";
           fetch(url, { credentials: "same-origin", cache: "no-store" })
             .then(function (r) { return r.ok ? r.json() : null; })
-            .then(function (d) { if (alive && d && d.runId) setReal(d); })
+            .then(function (d) {
+              if (!alive || !d || !d.runId) return;
+              setReal(d);
+              // 提交后最多等 60s 让新 run 出现；超过就不再拦着停止轮询。
+              var waitingForNewRun = !!pendingRef.current && Date.now() - pendingRef.current.at < 60000;
+              // running → 继续轮询；done / partial / fail → 清掉 timer，不再自动刷新。
+              if (!isLiveStatus(d.status) && !waitingForNewRun) stopPolling();
+            })
             .catch(function () {});
         }
-        tick();
-        var timer = setInterval(tick, 2500);
-        return function () { alive = false; clearInterval(timer); };
+        function startPolling() {
+          if (!alive) return;
+          stopPolling();
+          tick();
+          timer = setInterval(tick, 2500);
+        }
+        pollCtl.current = {
+          start: startPolling,
+          stop: stopPolling,
+          active: function () { return timer !== null; },
+        };
+        startPolling();
+        return function () {
+          alive = false;
+          pollCtl.current = null;
+          stopPolling();
+        };
       }, []);
 
       var runsState = React.useState([]);
@@ -1002,10 +1334,29 @@ window.__ModuleLoader__.load({
       }
 
       function refreshRuns() {
-        fetch("/autoharness/api/v1/runs", { credentials: "same-origin", cache: "no-store" })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (d) { if (d && d.runs) setRunsList(d.runs); })
-          .catch(function () {});
+        function load(url) {
+          return fetch(url, { credentials: "same-origin", cache: "no-store" })
+            .then(function (r) { return r.ok ? r.json() : null; });
+        }
+        load("/autoharness/api/v2/runs")
+          .then(function (d) { return d && d.runs ? d : load("/autoharness/api/v1/runs"); })
+          .then(function (d) {
+            setRunsLoading(false);
+            if (!d || !d.runs) {
+              setRunsErr("任务列表加载失败：服务端返回的数据缺少 runs 字段。");
+              return;
+            }
+            setRunsErr("");
+            setRunsList(d.runs);
+            // 列表里出现运行中的 run（例如从对话里新起的）且当前没在轮询 → 重新接上 /state。
+            var ctl = pollCtl.current;
+            var hasLive = d.runs.some(function (r) { return isLiveStatus(r.status); });
+            if (hasLive && ctl && !ctl.active() && !selRef.current) ctl.start();
+          })
+          .catch(function (e) {
+            setRunsLoading(false);
+            setRunsErr("任务列表加载失败：网络错误（" + ((e && e.message) || e) + "）。");
+          });
       }
       React.useEffect(function () {
         refreshRuns();
@@ -1016,10 +1367,13 @@ window.__ModuleLoader__.load({
         selRef.current = runId;
         setSelRunId(runId);
         setDetailStage(null);
+        setDelConfirm(null);
         setShowRun(true);
         setShowRuns(false);
         setShowHome(false);
         setShowGuide(false);
+        // 选中的 run 可能还在跑：把 /state 轮询接上（终态时第一次 tick 会自己停掉）。
+        if (pollCtl.current) pollCtl.current.start();
         fetch("/autoharness/api/state?run=" + encodeURIComponent(runId), { credentials: "same-origin", cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
@@ -1039,6 +1393,7 @@ window.__ModuleLoader__.load({
         selRef.current = null;
         setSelRunId(null);
         setDetailStage(null);
+        setDelConfirm(null);
         setShowRun(false);
         setShowRuns(true);
         setShowHome(false);
@@ -1047,6 +1402,7 @@ window.__ModuleLoader__.load({
       function goHome() {
         selRef.current = null;
         setSelRunId(null);
+        setDelConfirm(null);
         setShowRun(false);
         setShowRuns(false);
         setShowHome(true);
@@ -1077,10 +1433,10 @@ window.__ModuleLoader__.load({
         h("span", { className: "title" }, Icon(), "AutoHarness"),
         h("span", { style: { display: "flex", alignItems: "center", gap: 4 } },
           realBadge,
-          h("button", { className: "btn g", style: { padding: "3px 7px", fontSize: 12 }, onClick: toggleLight }, light ? "☾" : "☀"),
-          h("button", { className: "btn g", style: { padding: "3px 7px", fontSize: 12 }, onClick: goHome }, "首页"),
-          h("button", { className: "btn g", style: { padding: "3px 7px", fontSize: 12 }, onClick: backToRuns }, "任务"),
-          h("button", { className: "btn g", style: { padding: "3px 7px", fontSize: 12 }, onClick: function () { selRef.current = null; setSelRunId(null); setShowRun(false); setShowHome(false); setShowRuns(false); setShowGuide(true); } }, "指南")));
+          h("button", { className: "btn g", "aria-label": light ? "切换到深色主题" : "切换到浅色主题", style: { padding: "3px 7px", fontSize: 12 }, onClick: toggleLight }, light ? "☾" : "☀"),
+          h("button", { className: "btn g", "aria-label": "返回首页", style: { padding: "3px 7px", fontSize: 12 }, onClick: goHome }, "首页"),
+          h("button", { className: "btn g", "aria-label": "查看任务列表", style: { padding: "3px 7px", fontSize: 12 }, onClick: backToRuns }, "任务"),
+          h("button", { className: "btn g", "aria-label": "查看使用指南", style: { padding: "3px 7px", fontSize: 12 }, onClick: function () { selRef.current = null; setSelRunId(null); setShowRun(false); setShowHome(false); setShowRuns(false); setShowGuide(true); } }, "指南")));
 
       if (showGuide) {
         var steps = [
@@ -1099,7 +1455,7 @@ window.__ModuleLoader__.load({
         return h("div", { className: cls, style: pad },
           h("div", { className: "h" },
             h("span", { className: "title" }, Icon(), "用户指南"),
-            h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: goHome }, "← 返回")),
+            h("button", { className: "btn g", "aria-label": "返回首页", style: { padding: "3px 10px", fontSize: 12 }, onClick: goHome }, "← 返回")),
           h("div", { className: "card" },
             h("div", { className: "label" }, "AutoHarness 是什么"),
             h("div", { className: "muted", style: { fontSize: 12.5, lineHeight: 1.7 } }, "通用自主任务引擎：给定一句需求，自动拆解成可验证增量、用多个子 agent 迭代执行，直到完成。对标论文 Harness-of-Harness。")),
@@ -1138,23 +1494,51 @@ window.__ModuleLoader__.load({
             h("div", { className: "label", style: { margin: "0 0 6px" } }, g.label + " · " + items.length),
             items.map(function (r) {
               var cur = selRunId === r.runId;
-              return h("div", { key: r.runId, className: "card" + (cur ? " accent" : ""), style: { marginTop: 8, cursor: "pointer" }, onClick: function () { selectRun(r.runId); } },
+              var ls = leafStatsOf(r);
+              return h("div", { key: r.runId, className: "card" + (cur ? " accent" : ""), role: "button", tabIndex: 0, "aria-label": "打开任务 " + r.task, style: { marginTop: 8, cursor: "pointer" }, onClick: function () { selectRun(r.runId); }, onKeyDown: keyActivate(function () { selectRun(r.runId); }) },
                 h("div", { className: "h", style: { marginBottom: 6 } },
                   h("span", { className: "dot", style: { background: g.dot, flex: "none" } }),
                   h("span", { style: { fontSize: 12.5, fontWeight: 600, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, r.task),
                   h("span", { style: { flex: "none" } }, runPill(r.status)),
                   r.warningCount && r.status !== "done" ? h("span", { className: "pill p-warn", style: { flex: "none" }, title: "告警 " + r.warningCount + " 条" }, "⚠ " + r.warningCount) : null,
-                  h("button", { className: "btn g", style: { padding: "2px 8px", fontSize: 12, flex: "none" }, onClick: function (e) { e.stopPropagation(); deleteRun(r.runId); } }, "删除")),
-                h("div", { className: "mono faint", style: { fontSize: 12 } }, (r.type || "code") + " · " + (r.planCount || 0) + " 增量 · " + (r.stepCount || 0) + " 步" + ((r.currentDisplay || r.current) ? " · 当前 " + (r.currentDisplay || r.current) : "") + " · " + fmtTime(r.createdAt)));
+                  h("button", { className: "btn g", "aria-label": "删除任务 " + r.runId, style: { padding: "2px 8px", fontSize: 12, flex: "none" }, onClick: function (e) { e.stopPropagation(); requestDelete(r.runId); } }, "删除")),
+                h("div", { className: "mono faint", style: { fontSize: 12 } }, (r.type || "code") + " · " + (r.planCount || 0) + " 增量 · " + (r.stepCount || 0) + " 步" + ((r.currentDisplay || r.current) ? " · 当前 " + (r.currentDisplay || r.current) : "") + " · " + fmtTime(r.createdAt)),
+                h("div", { className: "pbar", style: { marginTop: 8 } }, h("i", { style: { width: ls.percent + "%" } })),
+                h("div", { className: "pleaf mono faint" },
+                  h("span", null, "已完成 " + ls.done + "/" + ls.total + " 叶子 · " + ls.percent + "%"),
+                  h("span", null, "运行时长 " + runDurationText(r)),
+                  h("span", { className: ls.fail ? "fail" : "" }, "失败 " + ls.fail),
+                  h("span", { style: { color: r.warningCount ? "var(--warn)" : undefined } }, "告警 " + (r.warningCount || 0))));
             }));
         });
+        // 删除确认：先显示「确认删除任务？」，确认后才调 delete，避免误删。
+        var delTarget = null;
+        if (delConfirm) {
+          runsList.forEach(function (r) { if (r.runId === delConfirm) delTarget = r; });
+        }
+        var deleteConfirmCard = delConfirm
+          ? h("div", { className: "card", style: { marginTop: 12, borderColor: "var(--fail)" } },
+              h("div", { className: "label", style: { color: "var(--fail)", margin: 0 } }, "确认删除任务？"),
+              h("div", { style: { fontSize: 12.5, lineHeight: 1.6, marginTop: 6, wordBreak: "break-word" } }, delTarget ? delTarget.task : delConfirm),
+              h("div", { className: "muted", style: { fontSize: 12, marginTop: 4 } }, "删除后不可恢复。"),
+              h("div", { className: "row", style: { marginTop: 10 } },
+                h("button", { className: "btn p", "aria-label": "确认删除任务", onClick: confirmDeleteRun }, "确认删除"),
+                h("button", { className: "btn g", "aria-label": "取消删除任务", onClick: cancelDelete }, "取消")))
+          : null;
+        var listEmptyCard = runsLoading && !runsList.length
+          ? h("div", { className: "card muted", style: { marginTop: 12 } }, "任务列表加载中…")
+          : h("div", { className: "card muted", style: { marginTop: 12 } },
+              h("div", null, "任务列表为空：还没有任何任务。点「新建任务」开始，或在对话里让 AutoHarness 跑一个任务。"),
+              runsErr ? h("div", { className: "mono", style: { color: "var(--fail)", fontSize: 12, marginTop: 6, wordBreak: "break-word" } }, runsErr) : null,
+              h("button", { className: "btn g", "aria-label": "重试加载任务列表", style: { marginTop: 10 }, onClick: function () { setRunsErr(""); setRunsLoading(true); refreshRuns(); } }, "重试"));
         return h("div", { className: cls, style: pad },
           h("div", { className: "h" },
             h("span", { className: "title" }, Icon(), "任务管理"),
             h("span", { style: { display: "flex", alignItems: "center", gap: 8 } },
               h("span", { className: "ver" }, runsList.length + " 个任务"),
-              h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: goHome }, "← 返回"))),
-          any ? groupEls : h("div", { className: "card muted", style: { marginTop: 12 } }, "还没有任务。在对话里说「用 AutoHarness 跑：<任务>」即可开始。"));
+              h("button", { className: "btn g", "aria-label": "返回首页", style: { padding: "3px 10px", fontSize: 12 }, onClick: goHome }, "← 返回"))),
+          deleteConfirmCard,
+          any ? groupEls : listEmptyCard);
       }
 
       // 任务详情：已完成 / 进行中 / 失败都能直接看，不再落到「新建任务」表单
@@ -1165,7 +1549,10 @@ window.__ModuleLoader__.load({
             pad: pad,
             head: head,
             onBack: backToRuns,
-            onDelete: function () { deleteRun(real.runId); },
+            onDelete: function () { requestDelete(real.runId); },
+            confirmDelete: delConfirm === real.runId,
+            onConfirmDelete: confirmDeleteRun,
+            onCancelDelete: cancelDelete,
             sel: sel,
             setSel: setSel,
             stage: detailStage,
@@ -1183,7 +1570,7 @@ window.__ModuleLoader__.load({
         return h("div", { className: cls, style: pad },
           h("div", { className: "h", style: { paddingBottom: 12, borderBottom: "1px solid var(--border)" } },
             h("span", { className: "title" }, Icon(), "任务详情"),
-            h("button", { className: "btn g", style: { padding: "3px 9px", fontSize: 12 }, onClick: backToRuns }, "← 任务列表")),
+            h("button", { className: "btn g", "aria-label": "返回任务列表", style: { padding: "3px 9px", fontSize: 12 }, onClick: backToRuns }, "← 任务列表")),
           h("div", { className: "card muted", style: { marginTop: 12 } }, "正在读取任务信息…"));
       }
 
@@ -1208,7 +1595,7 @@ window.__ModuleLoader__.load({
             h("div", { className: "label" }, "通用自主任务引擎"),
             h("div", { className: "muted", style: { fontSize: 12.5, lineHeight: 1.7 } }, "给定一句需求，自动拆成可验证增量，多子 agent 迭代执行，直到完成。"),
             h("div", { className: "mono faint", style: { fontSize: 12, marginTop: 8 } }, "当前模型 · " + modelShort),
-            h("button", { className: "btn p", style: { width: "100%", marginTop: 12 }, onClick: newTask }, "＋ 新建任务")),
+            h("button", { className: "btn p", "aria-label": "新建任务", style: { width: "100%", marginTop: 12 }, onClick: newTask }, "＋ 新建任务")),
           liveRun
             ? h("div", { className: "card", style: { marginTop: 12, borderColor: "var(--info)" } },
                 h("div", { className: "h", style: { marginBottom: 6 } },
@@ -1217,7 +1604,7 @@ window.__ModuleLoader__.load({
                   h("span", { className: "mono faint", style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, liveRun.runId)),
                 h("div", { style: { fontSize: 12.5, fontWeight: 600, lineHeight: 1.5 } }, liveRun.task),
                 liveRun.current ? h("div", { className: "mono info", style: { marginTop: 6, fontSize: 12 } }, "当前增量 · " + displayLeafId(liveRun, liveRun.current)) : null,
-                h("button", { className: "btn g", style: { width: "100%", marginTop: 10 }, onClick: function () { selectRun(liveRun.runId); } }, "查看进度 →"))
+                h("button", { className: "btn g", "aria-label": "查看任务进度", style: { width: "100%", marginTop: 10 }, onClick: function () { selectRun(liveRun.runId); } }, "查看进度 →"))
             : null,
           h("div", { style: { display: "flex", gap: 10, marginTop: 12 } },
             h("div", { className: "card", style: { marginTop: 0, flex: 1, padding: 12, textAlign: "center" } },
@@ -1231,19 +1618,27 @@ window.__ModuleLoader__.load({
               h("div", { className: "mono faint", style: { fontSize: 12, marginTop: 2 } }, "运行中"))),
           h("div", { className: "h", style: { marginTop: 16 } },
             h("span", { className: "label", style: { margin: 0 } }, "最近任务"),
-            h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: backToRuns }, "全部 →")),
+            h("button", { className: "btn g", "aria-label": "查看全部任务", style: { padding: "3px 10px", fontSize: 12 }, onClick: backToRuns }, "全部 →")),
           recent.length ? recent.map(function (r) {
             var col = r.status === "done" || r.status === "partial" ? "var(--ok)" : r.status === "error" ? "var(--fail)" : "var(--info)";
-            return h("div", { key: r.runId, className: "card", style: { marginTop: 8, cursor: "pointer" }, onClick: function () { selectRun(r.runId); } },
+            var ls = leafStatsOf(r);
+            return h("div", { key: r.runId, className: "card", role: "button", tabIndex: 0, "aria-label": "打开任务 " + r.task, style: { marginTop: 8, cursor: "pointer" }, onClick: function () { selectRun(r.runId); }, onKeyDown: keyActivate(function () { selectRun(r.runId); }) },
               h("div", { className: "h", style: { marginBottom: 4 } },
                 h("span", { className: "dot", style: { background: col, flex: "none" } }),
                 h("span", { style: { fontSize: 12.5, fontWeight: 600, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, r.task),
                 h("span", { className: "mono faint", style: { flex: "none" } }, runStatusMeta(r.status).label)),
-              h("div", { className: "mono faint", style: { fontSize: 12 } }, (r.type || "code") + " · " + (r.planCount || 0) + " 增量 · " + fmtTime(r.createdAt)));
-          }) : h("div", { className: "card muted", style: { marginTop: 8 } }, "还没有任务，点「新建任务」开始"),
+              h("div", { className: "mono faint", style: { fontSize: 12 } }, (r.type || "code") + " · " + (r.planCount || 0) + " 增量 · " + fmtTime(r.createdAt)),
+              h("div", { className: "pleaf mono faint", style: { marginTop: 4 } },
+                h("span", null, "已完成 " + ls.done + "/" + ls.total + " 叶子 · " + ls.percent + "%"),
+                h("span", null, "运行时长 " + runDurationText(r)),
+                h("span", { className: ls.fail ? "fail" : "" }, "失败 " + ls.fail),
+                h("span", { style: { color: r.warningCount ? "var(--warn)" : undefined } }, "告警 " + (r.warningCount || 0))));
+          }) : (runsLoading
+            ? h("div", { className: "card muted", style: { marginTop: 8 } }, "任务列表加载中…")
+            : h("div", { className: "card muted", style: { marginTop: 8 } }, "任务列表为空：还没有任务，点「新建任务」开始")),
           h("div", { style: { display: "flex", gap: 10, marginTop: 14 } },
-            h("button", { className: "btn g", style: { flex: 1 }, onClick: backToRuns }, "任务管理"),
-            h("button", { className: "btn g", style: { flex: 1 }, onClick: function () { setShowGuide(true); } }, "用户指南")));
+            h("button", { className: "btn g", "aria-label": "任务管理", style: { flex: 1 }, onClick: backToRuns }, "任务管理"),
+            h("button", { className: "btn g", "aria-label": "用户指南", style: { flex: 1 }, onClick: function () { setShowGuide(true); } }, "用户指南")));
       }
 
       if (stage === 0) {
@@ -1251,7 +1646,8 @@ window.__ModuleLoader__.load({
           head, StageBar(stage, setStage),
           h("div", { className: "card" },
             h("div", { className: "label" }, "用一句话描述你想要什么"),
-            h("textarea", { className: "textarea", rows: 4, value: need, onChange: function (e) { setNeed(e.target.value); } }),
+            h("textarea", { className: "textarea", rows: 4, value: need, onChange: function (e) { setNeed(e.target.value); if (needErr) setNeedErr(""); } }),
+            needErr ? h("div", { className: "mono", style: { color: "var(--fail)", fontSize: 12, marginTop: 6, wordBreak: "break-word" } }, needErr) : null,
             h("div", { className: "muted", style: { marginTop: 8, fontSize: 12 } }, "例：给小学初中高中生做一个背单词的微信小程序…"),
             h("div", { className: "label", style: { marginTop: 12 } }, "任务类型"),
             h("select", { className: "select", value: type, onChange: function (e) { setType(e.target.value); } },
@@ -1265,7 +1661,7 @@ window.__ModuleLoader__.load({
                 h("select", { className: "select", value: roleModels[r[0]], onChange: function (e) { var next = {}; Object.keys(roleModels).forEach(function (k) { next[k] = roleModels[k]; }); next[r[0]] = e.target.value; setRoleModels(next); } },
                   MODELS.map(function (m) { return h("option", { key: m.v, value: m.v }, m.l); })));
             }),
-            h("button", { className: "btn p", style: { width: "100%", marginTop: 14 }, onClick: function () { setStage(1); } }, "交给 AI 优化需求 →")),
+            h("button", { className: "btn p", "aria-label": "交给 AI 优化需求", style: { width: "100%", marginTop: 14 }, onClick: goOptimize }, "交给 AI 优化需求 →")),
           h("div", { className: "card", style: { background: "var(--s2)" } },
             h("span", { className: "mono faint" }, "流水线：需求 → AI 优化 → 计划拆解 → 执行跟踪 → 交付")));
       }
@@ -1274,7 +1670,7 @@ window.__ModuleLoader__.load({
         return h("div", { className: cls, style: pad },
           head, StageBar(stage, setStage),
           h("div", { style: { marginTop: 10 } },
-            h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(0); } }, "← 改需求")),
+            h("button", { className: "btn g", "aria-label": "返回修改需求", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(0); } }, "← 改需求")),
           h("div", { className: "card accent" },
             h("div", { className: "label" }, "AI 优化 · 已把需求结构化（可编辑）"),
             h("div", { className: "kv" },
@@ -1283,20 +1679,25 @@ window.__ModuleLoader__.load({
               h("span", { className: "k" }, "验收"), h("textarea", { className: "textarea", rows: 3, defaultValue: REFINED.acceptance }),
               h("span", { className: "k" }, "预算"), h("input", { className: "input", defaultValue: REFINED.budget }))),
           h("div", { className: "row", style: { marginTop: 14 } },
-            h("button", { className: "btn p", onClick: function () { setStage(2); } }, "确认，去拆解 →")));
+            h("button", { className: "btn p", "aria-label": "确认并去拆解", onClick: function () {
+              var invalid = taskValidationError();
+              if (invalid) { setNeedErr(invalid); setStage(0); return; }
+              setStage(2);
+            } }, "确认，去拆解 →")));
       }
 
       if (stage === 2) {
+        var submitLabel = submitting ? "提交中，请稍候…" : (pendingTask ? "已提交，等待开始…" : "提交并开始执行 →");
         if (real && ((real.phases && real.phases.length) || (real.plan && real.plan.length))) {
           return h("div", { className: cls, style: pad },
             head, StageBar(stage, setStage),
             h("div", { style: { marginTop: 10 } },
-              h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
+              h("button", { className: "btn g", "aria-label": "返回修改需求", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
             h("div", { className: "mono faint", style: { marginTop: 10, fontSize: 12 } }, "提交后会按这次需求重新拆解；下面是最近一次运行的计划结构，先看个样子："),
             renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen, mapSize, setMapSize, mapZoom, setMapZoom, sel, setSel),
             renderRunTree(real, statusOfRun(real), sel, setSel, collapsed, togglePhase),
             h("div", { className: "row", style: { marginTop: 14 } },
-              h("button", { className: "btn p", disabled: submitting, onClick: submitWizard }, submitting ? "提交中…" : "提交并开始执行 →")),
+              h("button", { className: "btn p", "aria-label": submitting ? "正在提交任务" : (pendingTask ? "任务已提交，等待开始" : "提交任务并开始执行"), disabled: submitting || !!pendingTask, onClick: submitWizard }, submitLabel)),
             submitErr ? h("div", { className: "mono", style: { color: "var(--fail)", fontSize: 12, marginTop: 8, wordBreak: "break-word" } }, submitErr) : null);
         }
         var planStatuses = {};
@@ -1313,10 +1714,10 @@ window.__ModuleLoader__.load({
         return h("div", { className: cls, style: pad },
           head, StageBar(stage, setStage),
           h("div", { style: { marginTop: 10 } },
-            h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
+            h("button", { className: "btn g", "aria-label": "返回修改需求", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
           graph, detailCard,
           h("div", { className: "row", style: { marginTop: 14 } },
-            h("button", { className: "btn p", disabled: submitting, onClick: submitWizard }, submitting ? "提交中…" : "提交并开始执行 →")),
+            h("button", { className: "btn p", "aria-label": submitting ? "正在提交任务" : (pendingTask ? "任务已提交，等待开始" : "提交任务并开始执行"), disabled: submitting || !!pendingTask, onClick: submitWizard }, submitLabel)),
           submitErr ? h("div", { className: "mono", style: { color: "var(--fail)", fontSize: 12, marginTop: 8, wordBreak: "break-word" } }, submitErr) : null);
       }
 
@@ -1392,14 +1793,14 @@ window.__ModuleLoader__.load({
         return h("div", { className: cls, style: pad },
           head, StageBar(stage, setStage),
           h("div", { style: { marginTop: 10 } },
-            h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(2); } }, "← 计划")),
+            h("button", { className: "btn g", "aria-label": "返回计划步骤", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(2); } }, "← 计划")),
           pendingTask
             ? h("div", { className: "card accent", style: { marginTop: 12 } },
                 h("div", { className: "h" },
                   h("span", { className: "label", style: { margin: 0 } }, "已提交，等待开始"),
                   h("span", { className: "pill p-run pulse" }, h("span", { className: "dot", style: { background: "var(--info)" } }), "排队")),
                 h("div", { style: { marginTop: 6, fontSize: 12, lineHeight: 1.6, wordBreak: "break-word" } }, pendingTask.task),
-                h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 11.5 } }, "agent 收到消息后会调用 autoharness_run；run 出现时自动切到它的五步页。"))
+                h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 11.5 } }, "提交成功，进入等待态；agent 收到消息后会调用 autoharness_run，run 出现时自动跳转到它的五步页（无需重复提交）。"))
             : null,
           realCard, active, realActive ? renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen, mapSize, setMapSize, mapZoom, setMapZoom, sel, setSel) : null, progressChart, queueCard, agents,
           h("div", { className: "h", style: { marginTop: 14, fontSize: 12 } },
@@ -1411,9 +1812,9 @@ window.__ModuleLoader__.load({
             h("div", { className: "log-head" }, h("span", null, "子代理跟踪"), h("span", { className: "mono" }, "live")),
             h("div", { className: "log-body" }, logRows.length ? logRows : h("div", { className: "muted", style: { padding: "10px 0" } }, "等待开始…"))),
           h("div", { className: "row", style: { marginTop: 14 } },
-            h("button", { className: "btn g", onClick: function () { setPaused(!paused); } }, paused ? "▶ 继续" : "⏸ 暂停"),
-            h("button", { className: "btn g", onClick: function () { setEx(EXEC.length); setPaused(false); } }, "■ 中止"),
-            h("button", { className: "btn p", disabled: !finished, onClick: function () { setStage(4); } }, "交付 →")));
+            h("button", { className: "btn g", "aria-label": paused ? "继续执行" : "暂停执行", onClick: function () { setPaused(!paused); } }, paused ? "▶ 继续" : "⏸ 暂停"),
+            h("button", { className: "btn g", "aria-label": "中止任务", onClick: function () { setEx(EXEC.length); setPaused(false); } }, "■ 中止"),
+            h("button", { className: "btn p", "aria-label": "查看交付结果", disabled: !finished, onClick: function () { setStage(4); } }, "交付 →")));
       }
 
       if (real && (real.status === "done" || real.status === "partial")) {
@@ -1443,7 +1844,7 @@ window.__ModuleLoader__.load({
                   statusPill(s.status)),
                 h("div", { className: "mono faint" }, s.detail || ""));
             })),
-          h("button", { className: "btn p", style: { width: "100%", marginTop: 14 }, onClick: function () { setStage(0); setEx(0); setSel(null); } }, "↻ 开始新任务"));
+          h("button", { className: "btn p", "aria-label": "开始新任务", style: { width: "100%", marginTop: 14 }, onClick: function () { setStage(0); setEx(0); setSel(null); } }, "↻ 开始新任务"));
       }
 
       return h("div", { className: cls, style: pad },
@@ -1470,7 +1871,7 @@ window.__ModuleLoader__.load({
         h("div", { className: "card" },
           h("div", { className: "label" }, "AI 总结"),
           h("div", { className: "muted", style: { fontSize: 12.5, lineHeight: 1.7 } }, "完成三级学段词库与 SRS 背单词闭环，测验三题型通过单测，工程可打包。B1 的间隔算法曾在验证中失败，经 reflector 定位为艾宾浩斯间隔表错误后修复。")),
-        h("button", { className: "btn p", style: { width: "100%", marginTop: 14 }, onClick: function () { setStage(0); setEx(0); setSel(null); } }, "↻ 开始新任务"));
+        h("button", { className: "btn p", "aria-label": "开始新任务", style: { width: "100%", marginTop: 14 }, onClick: function () { setStage(0); setEx(0); setSel(null); } }, "↻ 开始新任务"));
     }
 
     return {

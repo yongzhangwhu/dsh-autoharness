@@ -18,3 +18,6 @@ Thumbs.db
 # local env
 .env
 .env.*
+
+# AutoHarness self-run evidence (baseline notes, logs)
+.autoharness-notes/
