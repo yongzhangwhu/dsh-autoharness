@@ -12,6 +12,7 @@ import {
   decideNode,
   flattenLeaves,
   normalizeNode,
+  panelPhasesFromTree,
   parseNodePlan,
   planTree,
   refreshTree,
@@ -95,7 +96,7 @@ eq("parse: 无 JSON → null", p5, null);
 eq("parse: 空文本 → null", parseNodePlan(""), null);
 
 const p6 = parseNodePlan('{"leaf":false,"children":[{"title":"A","goal":"a","splittable":true}]}');
-eq("parse: splittable=false 别名 → 叶子", p6 && p6.children[0].leaf, false);
+eq("parse: splittable=true 别名 → 需要拆（leaf=false）", p6 && p6.children[0].leaf, false);
 
 // ---------- decideNode ----------
 
@@ -233,7 +234,11 @@ eq("迁移: 叶子保留 verify", legacyNoInc.children[0].verify, "产物存在"
   eq("planTree: root 不是叶子", root.leaf, false);
   eq("planTree: 叶子直接成为叶子", root.children.every((n) => n.leaf), true);
   eq("planTree: 面板用 increments 由叶子派生", root.increments.length, 6);
-  eq("planTree: 阶段自身 increments", root.children[0].increments.length, 1);
+  eq("planTree: 叶子自己的 increments 不重复自己", root.children[0].increments.length, 0);
+  var panelView = panelPhasesFromTree(root);
+  eq("planTree: 面板视图叶子阶段一个 child", panelView[0].increments.length, 1);
+  eq("planTree: 面板视图 child id 不重复", panelView[0].increments[0].id === panelView[0].id, false);
+  eq("planTree: 面板视图 child 指回叶子", panelView[0].increments[0].nodeId, "P1");
 }
 
 // ---------- planTree：深度停止 ----------
@@ -279,9 +284,9 @@ eq("迁移: 叶子保留 verify", legacyNoInc.children[0].verify, "产物存在"
     planBudget: 3,
   });
   const leaves = flattenLeaves(root);
-  eq("预算停止: 规划调用不超过预算", spawn.calls.length <= 3 ? true : false, true);
+  check("预算停止: 规划调用不超过预算", spawn.calls.length <= 3, "calls=" + spawn.calls.length);
   eq("预算停止: 正好用满预算", spawn.calls.length, 3);
-  check("预算停止: 到限节点按当前目标当叶子", leaves.length >= 3, "leaves=" + leaves.length);
+  eq("预算停止: 到限后不再下钻（叶子数固定）", leaves.length, 4);
   eq("预算停止: 每个叶子都有 verify", leaves.every((n) => !!n.verify), true);
   eq("预算停止: 每个叶子都有 goal", leaves.every((n) => !!n.goal), true);
 }
@@ -357,14 +362,60 @@ eq("迁移: 叶子保留 verify", legacyNoInc.children[0].verify, "产物存在"
   );
 }
 
-// ---------- refreshTree：increments 覆盖整棵子树 ----------
+// ---------- planTree：maxLeaves 停止下钻 + 多出的叶子保留 pending ----------
+
+{
+  const splitA = JSON.stringify({
+    leaf: false,
+    children: [
+      { title: "A 分支", goal: "A", leaf: false },
+      { title: "B 分支", goal: "B", leaf: false },
+    ],
+  });
+  const splitAIntoThree = JSON.stringify({
+    leaf: false,
+    children: [
+      { title: "A1", goal: "A1", verify: "v1", leaf: true },
+      { title: "A2", goal: "A2", verify: "v2", leaf: true },
+      { title: "A3", goal: "A3", verify: "v3", leaf: true },
+    ],
+  });
+  const events = [];
+  const spawn = scripted([splitA, splitAIntoThree]);
+  const root = await planTree({
+    task: "叶子超限",
+    type: "code",
+    spawn,
+    maxDepth: 10,
+    planBudget: 36,
+    maxLeaves: 2,
+    onStep: (e) => events.push(e),
+  });
+  const leaves = flattenLeaves(root);
+  eq("叶子上限: 到限后停止下钻（B 不再调 planner）", spawn.calls.length, 2);
+  eq("叶子上限: 不静默丢弃，叶子全部保留", leaves.length, 4);
+  eq("叶子上限: 多出的叶子标 pending", leaves.filter((n) => n.status === "pending").length, 4);
+  const capEvents = events.filter((e) => e.event === "leafcap");
+  check("叶子上限: 记录 leafcap 告警", capEvents.length >= 1, "events=" + capEvents.length);
+  eq("叶子上限: 告警带估算上限", capEvents[capEvents.length - 1].maxLeaves, 2);
+  eq("叶子上限: 告警带多余数量", capEvents[capEvents.length - 1].extra, 2);
+}
+
+// ---------- refreshTree / panelPhasesFromTree：面板视图不重复 ----------
 
 {
   const tree = normalizeNode(nested);
   refreshTree(tree);
   eq("refresh: root increments = 全部叶子", tree.increments.length, 3);
   eq("refresh: 分支 increments = 其下叶子", tree.children[0].increments.length, 2);
+  eq("refresh: 叶子 increments 为空（不重复自己）", tree.children[1].increments.length, 0);
   eq("refresh: increments 是副本", tree.children[0].increments[0].children === undefined, true);
+
+  const views = panelPhasesFromTree(tree);
+  eq("panel view: 叶子阶段只给一个 child", views[1].increments.length, 1);
+  check("panel view: child id 不等于阶段 id", views[1].increments[0].id !== views[1].id, views[1].increments[0].id);
+  eq("panel view: child 用 nodeId 指回叶子", views[1].increments[0].nodeId, views[1].id);
+  eq("panel view: 分支阶段展开所有叶子", views[0].increments.map((x) => x.id).join(","), "P1.1,P1.2");
 }
 
 const summary = failed ? failed + " 项失败" : "全部 " + passed + " 项通过";

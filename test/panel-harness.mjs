@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { panelPhasesFromTree } from "../lib/plan-tree.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const clientSrc = fs.readFileSync(path.join(here, "..", "client.js"), "utf8");
@@ -114,11 +115,58 @@ RUNS.push({
   stepCount: 2,
 });
 
+// 递归树 state：顶层阶段本身就是叶子 —— 面板视图里阶段行 + 一个独立 id 的增量行，
+// 不能把同一个 id（P1）渲染两遍。
+const treeRoot = {
+  id: "root",
+  children: [
+    {
+      id: "P1",
+      title: "单叶子阶段",
+      goal: "实现唯一叶子",
+      verify: "检查唯一叶子",
+      leaf: true,
+      status: "done",
+      children: [],
+      increments: [],
+      deps: [],
+    },
+  ],
+};
+const treeRun = {
+  runId: "run-tree-1",
+  task: "递归树单叶子任务",
+  type: "code",
+  acceptance: "检查唯一叶子",
+  status: "done",
+  phase: "done",
+  createdAt: 1795939000000,
+  plan: [{ id: "P1", goal: "实现唯一叶子", verify: "检查唯一叶子", status: "done" }],
+  phases: panelPhasesFromTree(treeRoot),
+  steps: [
+    { agent: "planner", label: "拆解 root", status: "done", detail: "1 个子节点" },
+    { agent: "executor", label: "执行 P1", status: "done", detail: "实现唯一叶子" },
+    { agent: "verifier", label: "验证 P1", status: "done", detail: "VERDICT: PASS" },
+  ],
+  tree: treeRoot,
+};
+RUNS.push({
+  runId: treeRun.runId,
+  task: treeRun.task,
+  type: treeRun.type,
+  status: treeRun.status,
+  phase: treeRun.phase,
+  createdAt: treeRun.createdAt,
+  planCount: 1,
+  stepCount: 3,
+});
+
 let stateMap = new Map([
   [liveRun.runId, liveRun],
   [doneRun.runId, doneRun],
   [errorRun.runId, errorRun],
   [interruptedRun.runId, interruptedRun],
+  [treeRun.runId, treeRun],
 ]);
 
 // AH_RUNS=<autoharness-runs.json> 时改用真实历史数据跑一遍（覆盖老格式：没有 phases 的 run）
@@ -420,6 +468,28 @@ async function main() {
       const et = textOf(tree);
       check("失败任务能看到错误与堆栈", et.indexOf("content.some is not a function") >= 0 && et.indexOf("失败") >= 0, et.slice(0, 180).replace(/\s+/g, " "));
     }
+  }
+
+  // 6) 递归树 state：顶层叶子阶段不重复渲染同一个 id
+  let backTree = buttonByText("任务") || buttonByText("← 任务列表");
+  if (backTree) { backTree.props.onClick(); await settle(); }
+  const treeCard = cardByText("递归树单叶子");
+  check("树形 state 任务卡可点击", !!treeCard);
+  if (treeCard) {
+    treeCard.props.onClick();
+    await settle();
+    const planTab = buttonByText("计划");
+    if (planTab) { planTab.props.onClick(); await settle(); }
+    const idRows = findAll(tree, (n) => n.props && String(n.props.className || "").indexOf("trow") >= 0)
+      .map((row) => findAll(row, (c) => c.props && c.props.className === "tid")[0])
+      .filter(Boolean)
+      .map((c) => textOf(c).trim());
+    const p1Rows = idRows.filter((x) => x === "P1");
+    const p1aRows = idRows.filter((x) => x === "P1-A1");
+    check("树形 state: 叶子阶段只渲染一行 P1", p1Rows.length === 1, "ids=" + idRows.join(","));
+    check("树形 state: 叶子增量用独立 id", p1aRows.length === 1, "ids=" + idRows.join(","));
+    const tt = textOf(tree);
+    check("树形 state: 叶子 goal/verify 可见", tt.indexOf("实现唯一叶子") >= 0 && tt.indexOf("检查唯一叶子") >= 0, tt.slice(0, 180).replace(/\s+/g, " "));
   }
 
   const failed = results.filter((r) => !r.ok);

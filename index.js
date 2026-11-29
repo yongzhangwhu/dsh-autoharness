@@ -10,13 +10,26 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { normalizeNode, planTree, refreshTree, flattenLeaves, rollup } from "./lib/plan-tree.mjs";
+import {
+  normalizeNode,
+  panelPhasesFromTree,
+  planTree,
+  refreshTree,
+  flattenLeaves,
+  rollup,
+} from "./lib/plan-tree.mjs";
 
 export const name = "dsh-autoharness";
 export const inject = ["tools", "webServer", "agents"];
 
 var STORE_KEY = "__dsh_autoharness_store__";
 var RUNS_FILE = path.join(os.homedir(), ".dsh", "autoharness-runs.json");
+
+// 预算只在这一处定义：规划最多用 40%，剩下的大致按每个叶子 2 次调用估算叶子上限。
+var MAX_CALLS = 90;
+var MAX_DEPTH = 5;
+var PLAN_BUDGET = Math.floor(MAX_CALLS * 0.4);
+var MAX_LEAVES = Math.floor((MAX_CALLS - PLAN_BUDGET) / 2);
 
 function store() {
   if (!globalThis[STORE_KEY]) {
@@ -220,15 +233,40 @@ var VERIFY_RUBRIC = {
   ],
 };
 
-// 递归树 → 面板字段：phases 仍是 root.children，plan 是所有叶子的扁平视图，
-// 每个节点的 increments 由它下面的叶子派生（面板不用改）。
+// 递归树 → 面板字段：phases 是 panelPhasesFromTree 生成的视图（顶层叶子阶段
+// 只给一个独立 id 的增量，避免同一个 id 渲染两遍），plan 是所有叶子的扁平视图。
 function syncPlanState(state) {
   if (!state.tree) return;
   refreshTree(state.tree);
-  state.phases = state.tree.children || [];
+  state.phases = panelPhasesFromTree(state.tree);
   state.plan = flattenLeaves(state.tree).map(function (leaf) {
     return { id: leaf.id, goal: leaf.goal, verify: leaf.verify, status: leaf.status };
   });
+}
+
+function addWarning(state, kind, message, extra) {
+  state.warnings = state.warnings || [];
+  var warning = { kind: kind, message: message, at: Date.now() };
+  if (extra) Object.keys(extra).forEach(function (k) { warning[k] = extra[k]; });
+  state.warnings.push(warning);
+  return warning;
+}
+
+function isBudgetError(e) {
+  return !!e && (e.code === "AH_BUDGET" || /调用预算耗尽/.test(String(e.message || "")));
+}
+
+// 执行期预算耗尽：已 done / 已 fail 的叶子保持原状，其余（pending/running）标 pending，
+// 分支状态重新上卷。绝不把没跑到的叶子丢掉。
+function settleAfterBudget(node) {
+  if (!node) return;
+  var kids = node.children || [];
+  if (node.leaf || !kids.length) {
+    if (node.status !== "done" && node.status !== "fail") node.status = "pending";
+    return;
+  }
+  kids.forEach(settleAfterBudget);
+  node.status = rollup(node);
 }
 
 export function apply(ctx) {
@@ -447,6 +485,7 @@ export function apply(ctx) {
           phases: { type: "array", items: { type: "object" } },
           plan: { type: "array", items: { type: "object" } },
           steps: { type: "array", items: { type: "object" } },
+          warningCount: { type: "number" },
           error: { type: "string" },
           stack: { type: "string" },
         },
@@ -458,6 +497,7 @@ export function apply(ctx) {
         lines.push("AutoHarness 运行 " + v.runId + " · " + (v.status || "unknown"));
         if (v.error) lines.push("错误：" + v.error);
         if (v.stack) lines.push("堆栈：\n" + v.stack);
+        if (v.warningCount) lines.push("告警：" + v.warningCount + " 条（详见 state.warnings）");
         if ((v.phases || []).length) {
           lines.push("阶段：");
           v.phases.forEach(function (p) {
@@ -493,6 +533,14 @@ export function apply(ctx) {
         state.steps = state.steps || [];
         state.phases = state.phases || [];
         state.plan = state.plan || [];
+        state.warnings = state.warnings || [];
+        // 上次在 planning 中途中断（planTree 还没返回）：半棵树不完整，
+        // 丢掉半成品重新规划，避免把未拆完的分支误当叶子执行。
+        if (state.tree && state.planningComplete === false) {
+          state.tree = null;
+          state.phases = [];
+          state.plan = [];
+        }
       } else {
         state = {
           runId: "run-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 5),
@@ -505,6 +553,9 @@ export function apply(ctx) {
           phases: [],
           steps: [],
           current: null,
+          tree: null,
+          planningComplete: false,
+          warnings: [],
           createdAt: Date.now(),
         };
         s.runs.set(state.runId, state);
@@ -526,11 +577,12 @@ export function apply(ctx) {
 
       var counter = 0;
       var budget = 0;
-      var MAX_CALLS = 90;
       var taskCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : undefined;
       async function spawn(role, prompt) {
         if (budget >= MAX_CALLS) {
-          throw new Error("子代理调用预算耗尽（已跑 " + budget + " 次，约 " + state.steps.length + " 条记录）");
+          var be = new Error("子代理调用预算耗尽（已跑 " + budget + " 次，约 " + state.steps.length + " 条记录）");
+          be.code = "AH_BUDGET";
+          throw be;
         }
         budget++;
         counter++;
@@ -558,8 +610,6 @@ export function apply(ctx) {
         };
 
         // ===================== 递归拆解（续跑时已有树则跳过） =====================
-        var MAX_DEPTH = 5;
-        var PLAN_BUDGET = Math.floor(MAX_CALLS * 0.4);
         if (!state.tree) {
           var legacyPhases = Array.isArray(state.phases) && state.phases.length;
           if (legacyPhases) {
@@ -569,6 +619,7 @@ export function apply(ctx) {
               acceptance: state.acceptance,
               phases: state.phases,
             });
+            state.planningComplete = true;
             state.steps.push({
               agent: "planner",
               label: "迁移旧计划",
@@ -614,6 +665,7 @@ export function apply(ctx) {
               acceptance: state.acceptance,
               maxDepth: MAX_DEPTH,
               planBudget: PLAN_BUDGET,
+              maxLeaves: MAX_LEAVES,
               spawn: async function (role, prompt) {
                 var res = await spawn(role, prompt);
                 return extractText(res && res.output);
@@ -629,6 +681,9 @@ export function apply(ctx) {
                     status: "done",
                     detail: ev.count + " 个子节点（深度 " + ev.depth + "）",
                   });
+                  // 规划中途也把半棵树落盘：中断后至少能看到已经拆到哪。
+                  state.tree = ev.root;
+                  saveRuns();
                 } else if (ev.event === "warning") {
                   state.steps.push({
                     agent: "planner",
@@ -636,11 +691,23 @@ export function apply(ctx) {
                     status: "done",
                     detail: "子节点 " + ev.count + " 个（>8），已全部保留",
                   });
-                  state.warnings = state.warnings || [];
-                  state.warnings.push({
+                  addWarning(state, "many-children", "planner 给出 " + ev.count + " 个子节点（>8），按契约全部保留", {
                     nodeId: ev.node.id,
-                    message: "planner 给出 " + ev.count + " 个子节点（>8），按契约全部保留",
+                    count: ev.count,
                   });
+                } else if (ev.event === "leafcap") {
+                  state.steps.push({
+                    agent: "planner",
+                    label: "叶子超限 " + ev.node.id,
+                    status: "done",
+                    detail: "叶子 " + ev.leafCount + " 个 > 估算上限 " + ev.maxLeaves + "，多出的 " + ev.extra + " 个保留为 pending",
+                  });
+                  addWarning(
+                    state,
+                    "leaf-cap",
+                    "规划叶子数 " + ev.leafCount + " 超过执行预算估算上限 " + ev.maxLeaves + "；多出的叶子保留为 pending，不会静默丢弃",
+                    { nodeId: ev.node.id, leafCount: ev.leafCount, maxLeaves: ev.maxLeaves, extra: ev.extra }
+                  );
                 } else if (ev.event === "limit") {
                   state.steps.push({
                     agent: "planner",
@@ -649,7 +716,9 @@ export function apply(ctx) {
                     detail:
                       ev.reason === "max-depth"
                         ? "达到深度上限 " + MAX_DEPTH + "，当前节点作为叶子"
-                        : "规划预算 " + PLAN_BUDGET + " 用尽，当前节点作为叶子",
+                        : ev.reason === "max-leaves"
+                          ? "叶子数达到估算上限 " + MAX_LEAVES + "，当前节点作为叶子"
+                          : "规划预算 " + PLAN_BUDGET + " 用尽，当前节点作为叶子",
                   });
                 } else if (ev.event === "wrap") {
                   state.steps.push({
@@ -661,17 +730,20 @@ export function apply(ctx) {
                 }
               },
             });
+            state.planningComplete = true;
           }
           syncPlanState(state);
           saveRuns();
         } else {
           // 续跑：规范化（兼容迁移）后按节点状态跳过已完成子树
           state.tree = normalizeNode(state.tree);
+          state.planningComplete = true;
           syncPlanState(state);
         }
-        state.phases = state.tree.children || [];
+        state.phases = panelPhasesFromTree(state.tree);
         state.phase = "executing";
         state.status = "executing";
+        state.current = null;
         saveRuns();
 
         // ===================== 叶子闭环（executor → verifier → reflector） =====================
@@ -774,11 +846,33 @@ export function apply(ctx) {
           return node.status === "done";
         }
 
-        await executeNode(state.tree);
+        var budgetExhausted = false;
+        try {
+          await executeNode(state.tree);
+        } catch (e) {
+          if (!isBudgetError(e)) throw e;
+          // 执行期预算耗尽不是 run error：没跑到的叶子标 pending，run 按 partial 收尾。
+          budgetExhausted = true;
+          settleAfterBudget(state.tree);
+          var pendingLeaves = flattenLeaves(state.tree).filter(function (leaf) { return leaf.status === "pending"; });
+          addWarning(
+            state,
+            "execution-budget",
+            "子代理调用预算耗尽（" + budget + " / " + MAX_CALLS + "）：" + pendingLeaves.length + " 个叶子保留为 pending，可 resume 继续",
+            { totalCalls: budget, maxCalls: MAX_CALLS, pendingLeaves: pendingLeaves.length }
+          );
+          state.steps.push({
+            agent: "executor",
+            label: "执行预算耗尽",
+            status: "fail",
+            detail: "已跑 " + budget + " / " + MAX_CALLS + " 次；剩余叶子标 pending，可 resume 继续",
+          });
+        }
         syncPlanState(state);
         state.current = null;
         state.phase = "done";
         state.status = state.tree.status === "done" ? "done" : "partial";
+        if (budgetExhausted) state.status = "partial";
         saveRuns();
         return {
           runId: state.runId,
@@ -786,6 +880,7 @@ export function apply(ctx) {
           phases: state.phases,
           plan: state.plan,
           steps: state.steps,
+          warningCount: (state.warnings || []).length,
         };
       } catch (e) {
         state.status = "error";
@@ -815,8 +910,9 @@ export function apply(ctx) {
           "- verify 必须是可执行/可核对的验收方式（命令、断言、文件检查点、证据清单），不是空泛的『完成 XX』。",
           "叶子判定：一次执行能完成，且 verify 能用命令/断言/文件检查点核对，就是叶子；否则继续拆。",
           "执行闭环：叶子按数组顺序串行 → executor 实现 → verifier 独立验证（code 跑测试/doc 查结构/research 查来源/data 校验格式/design 查视觉/manual 尽力判定）→ 失败 reflector 反思并修复重试（最多 3 次）。失败分支不阻塞兄弟分支；子节点状态上卷到父节点（全 done → done，部分完成 → partial，全失败 → fail）。",
+          "状态口径：节点有 done / partial / fail / pending；run 级只有 done / partial（全失败或预算耗尽也是 partial），不会把整轮 run 标成 fail；预算耗尽时剩余叶子保留为 pending 并记 warning。",
           "上下文最小化：planner 每次只看整体任务 + 当前节点；executor/verifier 只看叶子目标与验收，不传整棵计划树。",
-          "预算：最大深度 5 层、规划调用最多占子代理总预算的 40%（约 36 次）。到限时把当前节点当作叶子继续执行，不丢内容；planner 给多少子项就收多少，不截断（>8 个会记告警）。",
+          "预算：总子代理调用 90 次，最大深度 5 层；规划最多用 40%（36 次），并据剩余预算估算叶子上限约 27 个。到限时把当前节点当作叶子继续执行，不丢内容；planner 给多少子项就收多少，不截断（>8 个或叶子超估算上限都会记 warning，多出的叶子标 pending）。",
           "支持 cwd 指定子代理工作目录（用于改造外部项目）；支持 resume 传已有 runId 续跑，跳过已完成子树，旧格式 run 会自动迁移后继续。",
           "何时用：任务复杂、可递归拆解、需要客观验收（跑测试、查产出）。何时不用：一句话能答完的、纯聊天、不需要验证的。",
         ].join("\n"),

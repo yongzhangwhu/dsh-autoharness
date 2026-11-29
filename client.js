@@ -514,7 +514,7 @@ window.__ModuleLoader__.load({
               d: "M " + (x1 + PW) + " " + ey + " C " + (x1 + PW + GX / 2) + " " + ey + ", " + (x2 - GX / 2) + " " + (iy + IH / 2) + ", " + x2 + " " + (iy + IH / 2),
               fill: "none", stroke: "var(--border-strong)", strokeWidth: 1,
             }));
-            var info = stepInfo(x.id);
+            var info = stepInfo(x.nodeId || x.id);
             var infoLine = info || (st2 === "running" ? "执行中…" : "");
             var isSel = x.id === sel;
             nodes.push(h("g", { key: "n-" + x.id, style: { cursor: "pointer" }, onClick: function () { setSel(sel === x.id ? null : x.id); } },
@@ -530,7 +530,8 @@ window.__ModuleLoader__.load({
 
       var selItem = null;
       flat.forEach(function (x) { if (x.id === sel) selItem = x; });
-      var chain = selItem ? (run.steps || []).filter(function (s) { return s && s.label && String(s.label).indexOf(selItem.id) >= 0; }) : [];
+      var selNodeId = selItem ? (selItem.nodeId || selItem.id) : null;
+      var chain = selNodeId ? (run.steps || []).filter(function (s) { return s && s.label && String(s.label).indexOf(selNodeId) >= 0; }) : [];
       var chainCard = open && selItem
         ? h("div", { style: { marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--line)" } },
             h("div", { className: "h", style: { marginBottom: 6 } },
@@ -584,8 +585,13 @@ window.__ModuleLoader__.load({
       var flat = [];
       groups.forEach(function (g) { g.items.forEach(function (x) { flat.push(x); }); });
       var has = function (id) { return id && flat.some(function (x) { return x.id === id; }); };
+      // 顶层叶子阶段的展示增量 id 是 <叶子id>-A1，用 nodeId 找回当前执行项。
+      var currentItem = null;
+      flat.forEach(function (x) { if (x.nodeId && x.nodeId === run.current) currentItem = x; });
       var live = run.status === "planning" || run.status === "executing";
-      var defaultFocus = live && has(run.current) ? run.current : (flat[0] ? flat[0].id : null);
+      var defaultFocus = live && has(run.current)
+        ? run.current
+        : (live && currentItem ? currentItem.id : (flat[0] ? flat[0].id : null));
       var focusId = sel || defaultFocus;
       var focusItem = null;
       flat.forEach(function (x) { if (x.id === focusId) focusItem = x; });
