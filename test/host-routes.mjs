@@ -39,6 +39,7 @@ const webServer = {
   },
 };
 
+const handlers = {};
 const ctx = {
   get(name) {
     if (name === "webServer") return webServer;
@@ -46,6 +47,7 @@ const ctx = {
     return null;
   },
   tools: { register: (def) => tools.push(def) },
+  on(name, cb) { (handlers[name] = handlers[name] || []).push(cb); },
 };
 
 mod.apply(ctx);
@@ -70,11 +72,45 @@ function call(routePath, url) {
   });
 }
 
+function post(routePath, payload) {
+  const route = routes.get(routePath);
+  if (!route) throw new Error("route not registered: " + routePath);
+  return new Promise((resolve) => {
+    let status = 200;
+    let body = "";
+    const listeners = {};
+    const res = {
+      writeHead(s) { status = s; },
+      end(chunk) { if (chunk) body += chunk; resolve({ status, body }); },
+    };
+    route.handler({ url: routePath, method: "POST", on(ev, cb) { listeners[ev] = cb; } }, res);
+    if (listeners.data) listeners.data(Buffer.from(JSON.stringify(payload)));
+    if (listeners.end) listeners.end();
+  });
+}
+
 const list = JSON.parse((await call("/autoharness/api/v1/runs", "/autoharness/api/v1/runs")).body);
 const afterRuns = JSON.parse(fs.readFileSync(copyFile, "utf8"));
 
-check("注册了 3 条 web 路由", routes.size === 3, [...routes.keys()].join(", "));
+check("注册了 4 条 web 路由", routes.size === 4, [...routes.keys()].join(", "));
 check("注册了 autoharness_run 工具", tools.some((t) => t.name === "autoharness_run"));
+const startEmpty = await post("/autoharness/api/start", { task: "" });
+check("start 拒绝空任务", startEmpty.status === 400, startEmpty.body);
+const startNoAgent = await post("/autoharness/api/start", { task: "跑一下" });
+check("start 没有活跃 agent 时返回 409", startNoAgent.status === 409, startNoAgent.body);
+const startGet = await call("/autoharness/api/start", "/autoharness/api/start");
+check("start 只接受 POST", startGet.status === 405);
+
+// 模拟一个会话 agent，验证 /start 真的把用户消息注入进去
+let injected = null;
+const fakeAgent = { id: "session-1", session: { header: {} }, followup(m) { injected = m; } };
+(handlers["agent/created"] || []).forEach((cb) => cb({ agent: fakeAgent }));
+const okStart = await post("/autoharness/api/start", { task: "补 RSS 接口", type: "code", acceptance: "pnpm test 全绿" });
+check("start 注入用户消息并返回 submitted", okStart.status === 200 && JSON.parse(okStart.body).submitted === true, okStart.body);
+check("注入的消息带任务和参数", !!injected && injected.role === "user"
+  && injected.content[0].text.indexOf("补 RSS 接口") >= 0
+  && injected.content[0].text.indexOf("pnpm test 全绿") >= 0,
+  injected ? injected.content[0].text.slice(0, 80) : "没有注入");
 check("启动后没有 planning / executing 残留", list.runs.every((r) => r.status !== "planning" && r.status !== "executing"),
   list.runs.filter((r) => r.status === "planning" || r.status === "executing").map((r) => r.runId).join(","));
 check("列表接口返回 runs 数组", Array.isArray(list.runs) && list.runs.length === beforeRuns.length, list.runs.length + " 条");

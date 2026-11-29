@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 export const name = "dsh-autoharness";
 export const inject = ["tools", "webServer"];
@@ -86,6 +87,31 @@ function json(res, status, body) {
 function truncate(s, n) {
   s = String(s == null ? "" : s);
   return s.length > n ? s.slice(0, n) + "…" : s;
+}
+
+// 判定 verifier 结论：优先 VERDICT 行，没写时按末段关键词兜底。
+// 退出码只认 verifier 单独声明的 MAIN_EXIT（主验证命令）；不扫全文 —— 负向测试/反例
+// 里的「exit 1」表示「本应失败、确实失败了」，不能反过来把 PASS 一票否决。
+export function judgeVerdict(vText, type) {
+  var text = String(vText == null ? "" : vText);
+  var m =
+    /VERDICT:\s*(PASS|FAIL)/i.exec(text) ||
+    /(?:判定|结论|结果)\s*[:：]?\s*(PASS|FAIL)/i.exec(text);
+  var passed;
+  if (m) {
+    passed = /PASS/i.test(m[1]);
+  } else {
+    var tail = text.slice(-300);
+    if (/(FAIL|不通过|未通过|判定失败)/i.test(tail)) passed = false;
+    else if (/(PASS|通过|合格|符合要求)/i.test(tail)) passed = true;
+    else passed = false;
+  }
+  if (type === "code") {
+    var me = /MAIN_EXIT\s*[:：=]\s*(-?\d+)/i.exec(text);
+    if (!me) me = /主命令[^\n]{0,24}?exit\s*code\s*[:：=]?\s*(-?\d+)/i.exec(text);
+    if (me && Number(me[1]) !== 0) passed = false;
+  }
+  return passed;
 }
 
 // 异常文本：对象别再落成 "[object Object]"，否则面板上只能看到这一串
@@ -250,7 +276,36 @@ function parsePlanList(output, fallbackGoal) {
 }
 
 export function apply(ctx) {
-  loadRuns();
+  // 只在冷启动时从磁盘加载并标记中断：热重载时 store 已存在，
+  // 不能把还在跑的 run 误标成 interrupted。
+  if (!globalThis[STORE_KEY]) loadRuns();
+
+  // 追踪活跃 agent：面板「新建任务」提交时，把一条用户消息注入当前会话，
+  // 由 agent 自己调用 autoharness_run（工具必须拿到 exec.agent 才能起子代理）。
+  var agentState = { current: null, live: new Map() };
+  function topLevel(agent) {
+    try {
+      var h = agent && agent.session && (agent.session.header || agent.session.meta);
+      return !!h && !h.parentSession;
+    } catch (e) {
+      return false;
+    }
+  }
+  if (typeof ctx.on === "function") {
+    ctx.on("agent/created", function (payload) {
+      var a = payload && payload.agent;
+      if (!a) return;
+      agentState.live.set(a.id, a);
+      if (topLevel(a) || !agentState.current) agentState.current = a;
+    });
+    ctx.on("agent/disposed", function (payload) {
+      var a = payload && payload.agent;
+      if (!a) return;
+      agentState.live.delete(a.id);
+      if (agentState.current === a) agentState.current = null;
+    });
+  }
+
   var webServer = ctx.get("webServer");
   if (webServer && typeof webServer.register === "function") {
     try {
@@ -323,6 +378,48 @@ export function apply(ctx) {
               json(res, 200, { deleted: ok, runId: d.runId });
             } catch (e) {
               json(res, 400, { error: errText(e) });
+            }
+          });
+        },
+      });
+    } catch (e) {
+      /* 已注册，忽略 */
+    }
+    try {
+      webServer.register({
+        kind: "exact",
+        path: "/autoharness/api/start",
+        handler: function (req, res) {
+          if (req.method !== "POST") {
+            res.writeHead(405, { Allow: "POST" });
+            res.end();
+            return;
+          }
+          var body = "";
+          req.on("data", function (c) { body += c; });
+          req.on("end", function () {
+            try {
+              var d = JSON.parse(body || "{}");
+              var task = String(d.task || "").trim();
+              if (!task) return json(res, 400, { error: "task 不能为空" });
+              var agent = agentState.current;
+              if (!agent || typeof agent.followup !== "function") {
+                return json(res, 409, { error: "没有活跃会话：请先在对话里发一条消息，再从面板提交" });
+              }
+              var lines = ["用 AutoHarness 跑这个任务：", task, ""];
+              if (d.type) lines.push("类型：" + d.type);
+              if (d.acceptance) lines.push("验收标准：", String(d.acceptance));
+              if (d.cwd) lines.push("工作目录：" + d.cwd);
+              lines.push("", "请直接调用 autoharness_run 工具执行，不要先追问。");
+              agent.followup({
+                id: randomUUID(),
+                role: "user",
+                content: [{ type: "text", text: lines.join("\n") }],
+                source: { kind: "user" },
+              });
+              json(res, 200, { submitted: true, agentId: agent.id, at: Date.now(), task: task });
+            } catch (e) {
+              json(res, 500, { error: errText(e) });
             }
           });
         },
@@ -527,7 +624,7 @@ export function apply(ctx) {
                 return "- " + item + "（" + (w === "hard" ? "硬性" : "权重" + w) + "）";
               })
               .join("\n");
-            var vRes = await spawn("verifier", [
+            var vPrompt = [
               "你是 AutoHarness 的 verifier。当前验证策略：" + vs.name + "。",
               vs.guide,
               "增量 " + inc.id + " 的验收标准：" + inc.verify,
@@ -537,15 +634,31 @@ export function apply(ctx) {
               "",
               "【要求】",
               "1. 必须实际执行/检查，不要凭感觉；code 类型必须真实运行命令并写明 exit code。",
-              "2. 第一行严格输出 VERDICT: PASS 或 VERDICT: FAIL。",
+              "2. 回答必须以 VERDICT: PASS 或 VERDICT: FAIL 开头（第一行就是它，不要写任何其他内容在前面）。",
               "3. 第二行起逐项写：- <项>：[通过/不通过] <简短证据>。",
               "4. 不要请求人工确认；无法确证时给出最可能判定并注明不确定点。",
-            ].join("\n"));
+              "5. 判定口径：只依据「验收标准」是否满足来判定；次要建议、风格、命名等写进理由里，但不要因此改判 FAIL。",
+            ];
+            if (state.type === "code") {
+              vPrompt.push(
+                "6. 另起一行写 `MAIN_EXIT: <主验证命令的退出码>`（0 = 成功）。负向测试/反例（删文件、改坏配置等「本应失败」的检查）的退出码只写进理由并标注「反例/预期失败」，不要写进 MAIN_EXIT，也不要因为反例返回 1 就改判 FAIL。"
+              );
+            }
+            var vRes = await spawn("verifier", vPrompt.join("\n"));
             var vText = extractText(vRes && vRes.output);
-            var vm = /VERDICT:\s*(PASS|FAIL)/i.exec(vText);
-            passed = !!(vm && /PASS/i.test(vm[1]));
-            if (state.type === "code" && /(exit\s*code\s*[:：=]?\s*[1-9])|(exit\s+[1-9])/i.test(vText)) passed = false;
-            state.steps.push({ agent: "verifier", label: "验证 " + inc.id, status: passed ? "done" : "fail", detail: truncate(vText, 140) });
+            passed = judgeVerdict(vText, state.type);
+            var verdict = passed ? "PASS" : "FAIL";
+            state.steps.push({
+              agent: "verifier",
+              label: "验证 " + inc.id,
+              status: passed ? "done" : "fail",
+              verdict: verdict,
+              detail:
+                "VERDICT: " +
+                verdict +
+                "｜" +
+                truncate(vText.replace(/^\s*VERDICT:\s*(?:PASS|FAIL)[^\n]*\n?/i, ""), 140),
+            });
 
             if (!passed && attempts < maxAttempts) {
               feedback = vText;

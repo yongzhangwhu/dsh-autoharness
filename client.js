@@ -884,6 +884,48 @@ window.__ModuleLoader__.load({
       var mapSize = mapSizeState[0], setMapSize = mapSizeState[1];
       var mapZoomState = React.useState(1);
       var mapZoom = mapZoomState[0], setMapZoom = mapZoomState[1];
+      var submittingState = React.useState(false);
+      var submitting = submittingState[0], setSubmitting = submittingState[1];
+      var submitErrState = React.useState("");
+      var submitErr = submitErrState[0], setSubmitErr = submitErrState[1];
+      var pendingState = React.useState(null);
+      var pendingTask = pendingState[0], setPendingTask = pendingState[1];
+
+      function submitWizard() {
+        var task = String(need || "").trim();
+        if (!task) { setStage(0); return; }
+        setSubmitting(true);
+        setSubmitErr("");
+        fetch("/autoharness/api/start", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ task: task, type: type, acceptance: accept }),
+        })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+          .then(function (x) {
+            setSubmitting(false);
+            if (!x.ok) { setSubmitErr((x.d && x.d.error) || "提交失败"); return; }
+            setPendingTask({ task: task, at: Date.now() });
+            setStage(3);
+          })
+          .catch(function (e) { setSubmitting(false); setSubmitErr(String((e && e.message) || e)); });
+      }
+
+      // 提交后：等这条 run 出现在 /state 轮询里，再切到它的五步页
+      React.useEffect(function () {
+        if (!pendingTask || !real || !real.runId) return;
+        if (real.task !== pendingTask.task) return;
+        if ((real.createdAt || 0) + 5000 < pendingTask.at) return;
+        setPendingTask(null);
+        selRef.current = real.runId;
+        setSelRunId(real.runId);
+        setShowRun(true);
+        setShowRuns(false);
+        setShowHome(false);
+        setShowGuide(false);
+        setDetailStage(3);
+      }, [pendingTask, real]);
       function togglePhase(id) {
         var next = {};
         Object.keys(collapsed).forEach(function (k) { next[k] = collapsed[k]; });
@@ -1217,7 +1259,8 @@ window.__ModuleLoader__.load({
             renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen, mapSize, setMapSize, mapZoom, setMapZoom, sel, setSel),
             renderRunTree(real, statusOfRun(real), sel, setSel, collapsed, togglePhase),
             h("div", { className: "row", style: { marginTop: 14 } },
-              h("button", { className: "btn p", onClick: function () { setStage(3); } }, "查看执行 →")));
+              h("button", { className: "btn p", disabled: submitting, onClick: submitWizard }, submitting ? "提交中…" : "提交并开始执行 →")),
+            submitErr ? h("div", { className: "mono", style: { color: "var(--fail)", fontSize: 12, marginTop: 8, wordBreak: "break-word" } }, submitErr) : null);
         }
         var planStatuses = {};
         LAYERS.forEach(function (ly) { ly.nodes.forEach(function (n) { planStatuses[n.id] = n.status; }); });
@@ -1236,7 +1279,8 @@ window.__ModuleLoader__.load({
             h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
           graph, detailCard,
           h("div", { className: "row", style: { marginTop: 14 } },
-            h("button", { className: "btn p", onClick: function () { setStage(3); setEx(0); } }, "批准，开始执行 →")));
+            h("button", { className: "btn p", disabled: submitting, onClick: submitWizard }, submitting ? "提交中…" : "提交并开始执行 →")),
+          submitErr ? h("div", { className: "mono", style: { color: "var(--fail)", fontSize: 12, marginTop: 8, wordBreak: "break-word" } }, submitErr) : null);
       }
 
       if (stage === 3) {
@@ -1312,6 +1356,14 @@ window.__ModuleLoader__.load({
           head, StageBar(stage, setStage),
           h("div", { style: { marginTop: 10 } },
             h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(2); } }, "← 计划")),
+          pendingTask
+            ? h("div", { className: "card accent", style: { marginTop: 12 } },
+                h("div", { className: "h" },
+                  h("span", { className: "label", style: { margin: 0 } }, "已提交，等待开始"),
+                  h("span", { className: "pill p-run pulse" }, h("span", { className: "dot", style: { background: "var(--info)" } }), "排队")),
+                h("div", { style: { marginTop: 6, fontSize: 12, lineHeight: 1.6, wordBreak: "break-word" } }, pendingTask.task),
+                h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 11.5 } }, "agent 收到消息后会调用 autoharness_run；run 出现时自动切到它的五步页。"))
+            : null,
           realCard, active, realActive ? renderMindMap(real, statusOfRun(real), mapOpen, setMapOpen, mapSize, setMapSize, mapZoom, setMapZoom, sel, setSel) : null, progressChart, queueCard, agents,
           h("div", { className: "h", style: { marginTop: 14, fontSize: 12 } },
             h("span", { className: "mono faint" }, "事件 " + shown.length + "/" + EXEC.length),
