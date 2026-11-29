@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { normalizeNode, planTree, refreshTree, flattenLeaves, rollup } from "./lib/plan-tree.mjs";
 
 export const name = "dsh-autoharness";
 export const inject = ["tools", "webServer", "agents"];
@@ -219,60 +220,15 @@ var VERIFY_RUBRIC = {
   ],
 };
 
-// 从 planner 输出里尽量抽出 JSON 数组，抽不出就退化成单增量。
-function parsePlan(output, fallbackTask, acceptance) {
-  var text = String(output == null ? "" : output);
-  var start = text.indexOf("[");
-  var end = text.lastIndexOf("]");
-  if (start >= 0 && end > start) {
-    try {
-      var arr = JSON.parse(text.slice(start, end + 1));
-      if (Array.isArray(arr) && arr.length) {
-        return arr.slice(0, 4).map(function (x, i) {
-          return {
-            id: String((x && x.id) || "I" + (i + 1)),
-            goal: String((x && (x.goal || x.title)) || "增量 " + (i + 1)),
-            verify: String((x && (x.verify || x.accept)) || "完成并简述"),
-          };
-        });
-      }
-    } catch (e) {
-      /* 落到 fallback */
-    }
-  }
-  return [{ id: "I1", goal: fallbackTask || "完成整个任务", verify: acceptance || "完成任务并简述结果" }];
-}
-
-// 通用解析：阶段和增量都返回 [{id, title, goal, verify}]，不做数量截断（由调用方截断）
-function parsePlanList(output, fallbackGoal) {
-  var text = String(output == null ? "" : output);
-  var start = text.indexOf("[");
-  var end = text.lastIndexOf("]");
-  if (start >= 0 && end > start) {
-    try {
-      var arr = JSON.parse(text.slice(start, end + 1));
-      if (Array.isArray(arr) && arr.length) {
-        return arr.map(function (x, i) {
-          return {
-            id: String((x && x.id) || "I" + (i + 1)),
-            title: String((x && (x.title || x.goal)) || "阶段 " + (i + 1)),
-            goal: String((x && (x.goal || x.title)) || "增量 " + (i + 1)),
-            verify: String((x && (x.verify || x.accept)) || "完成并简述"),
-          };
-        });
-      }
-    } catch (e) {
-      /* 落到 fallback */
-    }
-  }
-  return [
-    {
-      id: "I1",
-      title: fallbackGoal || "完成整个任务",
-      goal: fallbackGoal || "完成整个任务",
-      verify: "完成任务并简述结果",
-    },
-  ];
+// 递归树 → 面板字段：phases 仍是 root.children，plan 是所有叶子的扁平视图，
+// 每个节点的 increments 由它下面的叶子派生（面板不用改）。
+function syncPlanState(state) {
+  if (!state.tree) return;
+  refreshTree(state.tree);
+  state.phases = state.tree.children || [];
+  state.plan = flattenLeaves(state.tree).map(function (leaf) {
+    return { id: leaf.id, goal: leaf.goal, verify: leaf.verify, status: leaf.status };
+  });
 }
 
 export function apply(ctx) {
@@ -468,7 +424,7 @@ export function apply(ctx) {
   ctx.tools.register({
     name: "autoharness_run",
     description:
-      "用 AutoHarness 真实执行一个任务：planner 把任务拆成可验证增量，executor 逐个实现，verifier 独立验证。返回 runId、计划与每步结果。适合需要多轮迭代、需要验证的复杂任务。",
+      "用 AutoHarness 真实执行一个任务：planner 递归拆解到每个叶子都能独立执行 + 验证，executor 逐个实现，verifier 独立验证。返回 runId、计划树与每步结果。适合需要多轮迭代、需要验证的复杂任务。",
     parameters: {
       type: "object",
       properties: {
@@ -601,54 +557,138 @@ export function apply(ctx) {
           manual: "明确列出需要人工确认的要点。",
         };
 
-        // ===================== L0：需求 → 阶段（续跑时已有则跳过） =====================
-        if (!state.phases.length) {
-          var phasePrompt = [
-            "你是 AutoHarness 的项目层 planner。把这个需求拆成 2-5 个阶段，每个阶段是一个可独立验收的子项目。",
-            "",
-            "【拆解原则】",
-            "1. 每个阶段有明确的产物边界，阶段之间按依赖排序。",
-            "2. 每个阶段给出可执行的验收方式，禁止『完成 XX』。",
-            "3. 阶段数不超过 5 个。",
-            "",
-            "【需求】" + state.task,
-            "【类型】" + state.type,
-            "【验收】" + (state.acceptance || "（未给出，按需求合理推断）"),
-            "",
-            '只输出 JSON 数组，每个元素：{ "id": "P1", "title": "阶段标题", "goal": "这一阶段达成什么", "verify": "这一阶段怎么验收" }',
-          ].join("\n");
-          var pRes = await spawn("planner", phasePrompt);
-          var phaseArr = parsePlanList(extractText(pRes && pRes.output), state.task);
-          state.phases = phaseArr.slice(0, 5).map(function (p, i) {
-            return {
-              id: p.id || "P" + (i + 1),
-              title: p.title || p.goal,
-              goal: p.goal,
-              verify: p.verify,
-              status: "pending",
-              increments: [],
+        // ===================== 递归拆解（续跑时已有树则跳过） =====================
+        var MAX_DEPTH = 5;
+        var PLAN_BUDGET = Math.floor(MAX_CALLS * 0.4);
+        if (!state.tree) {
+          var legacyPhases = Array.isArray(state.phases) && state.phases.length;
+          if (legacyPhases) {
+            // 旧 run：phases[].increments 直接迁移成叶子 children，不再重新规划
+            state.tree = normalizeNode({
+              task: state.task,
+              acceptance: state.acceptance,
+              phases: state.phases,
+            });
+            state.steps.push({
+              agent: "planner",
+              label: "迁移旧计划",
+              status: "done",
+              detail:
+                "旧格式 " +
+                state.phases.length +
+                " 个阶段 → " +
+                flattenLeaves(state.tree).length +
+                " 个叶子",
+            });
+          } else {
+            state.status = "planning";
+            state.phase = "planning";
+            var plannerPrompt = function (node, depth, info) {
+              return [
+                "你是 AutoHarness 的递归 planner。判断当前节点是否已经小到可以一次执行 + 验收；能拆就拆，直到每个叶子都能独立执行并验证。",
+                "",
+                "【整体任务】" + truncate(state.task, 1500),
+                "【类型】" + state.type,
+                "【整体验收】" + truncate(state.acceptance || "（未给出，按需求合理推断）", 600),
+                "【类型适配】" + (verifyGuide[state.type] || verifyGuide.code),
+                "",
+                "【当前节点 " + node.id + "】" + node.title,
+                "【目标】" + node.goal,
+                "【节点验收】" + (node.verify || "（未给出）"),
+                "【当前深度】" + depth + " / " + info.maxDepth + "；规划调用 " + info.planCalls + " / " + info.planBudget,
+                "",
+                "【拆解规则】",
+                "1. 只输出一个 JSON 对象；不要解释、不要 Markdown 代码围栏。",
+                "2. 二选一：",
+                '   - 已经可以直接执行并验证：{"leaf": true, "goal": "一句话目标", "verify": "可执行的验收方式"}',
+                '   - 还需要拆：{"leaf": false, "children": [{"title": "子项标题", "goal": "子项目标", "verify": "子项验收", "leaf": true}, ...]}',
+                "3. 子项 leaf:true 表示它已是可执行叶子，不会再拆；leaf:false 表示还需要继续拆。",
+                "4. 每个 verify 必须可执行/可核对（命令、断言、文件检查点、证据清单），禁止『完成 XX』『做好 XX』。",
+                "5. 按依赖顺序排列；数量按实际需要，不要为凑数硬拆，也不要该拆不拆。",
+                "6. 子项合起来要覆盖当前节点的目标，不要重复父节点目标。",
+              ].join("\n");
             };
-          });
-          state.steps.push({ agent: "planner", label: "拆解项目阶段", status: "done", detail: state.phases.length + " 个阶段" });
+            state.tree = await planTree({
+              task: state.task,
+              type: state.type,
+              acceptance: state.acceptance,
+              maxDepth: MAX_DEPTH,
+              planBudget: PLAN_BUDGET,
+              spawn: async function (role, prompt) {
+                var res = await spawn(role, prompt);
+                return extractText(res && res.output);
+              },
+              promptFor: plannerPrompt,
+              onStep: function (ev) {
+                if (ev.event === "call") {
+                  state.current = ev.node.id;
+                } else if (ev.event === "split") {
+                  state.steps.push({
+                    agent: "planner",
+                    label: "拆解 " + ev.node.id,
+                    status: "done",
+                    detail: ev.count + " 个子节点（深度 " + ev.depth + "）",
+                  });
+                } else if (ev.event === "warning") {
+                  state.steps.push({
+                    agent: "planner",
+                    label: "拆解告警 " + ev.node.id,
+                    status: "done",
+                    detail: "子节点 " + ev.count + " 个（>8），已全部保留",
+                  });
+                  state.warnings = state.warnings || [];
+                  state.warnings.push({
+                    nodeId: ev.node.id,
+                    message: "planner 给出 " + ev.count + " 个子节点（>8），按契约全部保留",
+                  });
+                } else if (ev.event === "limit") {
+                  state.steps.push({
+                    agent: "planner",
+                    label: "到限 " + ev.node.id,
+                    status: "done",
+                    detail:
+                      ev.reason === "max-depth"
+                        ? "达到深度上限 " + MAX_DEPTH + "，当前节点作为叶子"
+                        : "规划预算 " + PLAN_BUDGET + " 用尽，当前节点作为叶子",
+                  });
+                } else if (ev.event === "wrap") {
+                  state.steps.push({
+                    agent: "planner",
+                    label: "回退单阶段",
+                    status: "done",
+                    detail: "planner 未给出可拆子项，整体作为单个叶子",
+                  });
+                }
+              },
+            });
+          }
+          syncPlanState(state);
           saveRuns();
+        } else {
+          // 续跑：规范化（兼容迁移）后按节点状态跳过已完成子树
+          state.tree = normalizeNode(state.tree);
+          syncPlanState(state);
         }
+        state.phases = state.tree.children || [];
         state.phase = "executing";
         state.status = "executing";
+        saveRuns();
 
-        // ===================== 增量闭环（每个阶段内复用） =====================
+        // ===================== 叶子闭环（executor → verifier → reflector） =====================
         var maxAttempts = 3;
-        async function runIncrement(inc) {
+        async function runIncrement(leaf) {
           var attempts = 0;
           var passed = false;
           var feedback = "";
+          leaf.status = "running";
           while (!passed && attempts < maxAttempts) {
             attempts++;
             var ePrompt =
               attempts === 1
-                ? "你是 AutoHarness 的 executor。完成这个增量：" + inc.id + " —— " + inc.goal + "。验收：" + inc.verify + "。完成后用一句话说明你做了什么。"
-                : "你是 AutoHarness 的 executor。这个增量上次验证失败，诊断建议：" + feedback + "。请修复增量 " + inc.id + "（" + inc.goal + "），验收：" + inc.verify + "。完成后说明你改了什么。";
+                ? "你是 AutoHarness 的 executor。完成这个叶子节点：" + leaf.id + " —— " + leaf.goal + "。验收：" + leaf.verify + "。完成后用一句话说明你做了什么。"
+                : "你是 AutoHarness 的 executor。这个叶子节点上次验证失败，诊断建议：" + feedback + "。请修复叶子节点 " + leaf.id + "（" + leaf.goal + "），验收：" + leaf.verify + "。完成后说明你改了什么。";
             var eRes = await spawn("executor", ePrompt);
-            state.steps.push({ agent: "executor", label: (attempts === 1 ? "执行 " : "修复 ") + inc.id, status: "done", detail: truncate(extractText(eRes && eRes.output), 140) });
+            state.steps.push({ agent: "executor", label: (attempts === 1 ? "执行 " : "修复 ") + leaf.id, status: "done", detail: truncate(extractText(eRes && eRes.output), 140) });
 
             var vs = VERIFY_STRATEGY[state.type] || VERIFY_STRATEGY.code;
             var rubric = VERIFY_RUBRIC[state.type] || VERIFY_RUBRIC.code;
@@ -663,7 +703,7 @@ export function apply(ctx) {
             var vPrompt = [
               "你是 AutoHarness 的 verifier。当前验证策略：" + vs.name + "。",
               vs.guide,
-              "增量 " + inc.id + " 的验收标准：" + inc.verify,
+              "叶子节点 " + leaf.id + " 的验收标准：" + leaf.verify,
               "",
               "【评分表】（逐项判定；硬性项不通过直接 FAIL）",
               rubricText,
@@ -686,7 +726,7 @@ export function apply(ctx) {
             var verdict = passed ? "PASS" : "FAIL";
             state.steps.push({
               agent: "verifier",
-              label: "验证 " + inc.id,
+              label: "验证 " + leaf.id,
               status: passed ? "done" : "fail",
               verdict: verdict,
               detail:
@@ -698,72 +738,47 @@ export function apply(ctx) {
 
             if (!passed && attempts < maxAttempts) {
               feedback = vText;
-              var rRes = await spawn("reflector", "你是 AutoHarness 的 reflector。增量 " + inc.id + " 验证失败：" + vText + "。分析根因并给出具体、可执行的修复建议（一两句话）。");
+              var rRes = await spawn("reflector", "你是 AutoHarness 的 reflector。叶子节点 " + leaf.id + " 验证失败：" + vText + "。分析根因并给出具体、可执行的修复建议（一两句话）。");
               feedback = extractText(rRes && rRes.output);
-              state.steps.push({ agent: "reflector", label: "反思 " + inc.id, status: "done", detail: truncate(feedback, 140) });
+              state.steps.push({ agent: "reflector", label: "反思 " + leaf.id, status: "done", detail: truncate(feedback, 140) });
             }
           }
-          inc.status = passed ? "done" : "fail";
+          leaf.status = passed ? "done" : "fail";
           if (!passed) {
-            state.steps.push({ agent: "verifier", label: "放弃 " + inc.id, status: "fail", detail: maxAttempts + " 次尝试未通过" });
+            state.steps.push({ agent: "verifier", label: "放弃 " + leaf.id, status: "fail", detail: maxAttempts + " 次尝试未通过" });
           }
           saveRuns();
           return passed;
         }
 
-        // ===================== 逐阶段执行（跳过已完成，支持续跑） =====================
-        for (var pi = 0; pi < state.phases.length; pi++) {
-          var ph = state.phases[pi];
-          if (ph.status === "done") continue;
-          ph.status = "planning";
-          state.current = ph.id;
-
-          if (!ph.increments || !ph.increments.length) {
-            var incPrompt = [
-              "你是 AutoHarness 的阶段层 planner。把这个阶段拆成 2-4 个可验证增量。",
-              "",
-              "【阶段】" + ph.title + " —— " + ph.goal,
-              "【阶段验收】" + ph.verify,
-              "【整体类型】" + state.type,
-              "【类型适配】" + (verifyGuide[state.type] || verifyGuide.code),
-              "",
-              '只输出 JSON 数组，每个元素：{ "id": "A1", "goal": "一句话目标", "verify": "可执行的验收方式" }',
-            ].join("\n");
-            var iRes = await spawn("planner", incPrompt);
-            var incArr = parsePlanList(extractText(iRes && iRes.output), ph.goal);
-            ph.increments = incArr.slice(0, 4).map(function (x, j) {
-              return { id: ph.id + "-" + (x.id || "A" + (j + 1)), goal: x.goal, verify: x.verify, status: "pending" };
-            });
-            state.steps.push({ agent: "planner", label: "拆解 " + ph.id, status: "done", detail: ph.increments.length + " 个增量" });
+        // ===================== 递归执行：只跑叶子，分支聚合，失败不阻塞兄弟 =====================
+        async function executeNode(node) {
+          if (!node) return false;
+          if (node.status === "done") return true;
+          if (node.leaf) {
+            state.current = node.id;
+            var ok = await runIncrement(node);
+            syncPlanState(state);
+            saveRuns();
+            return ok;
           }
-          ph.status = "executing";
-
-          var phaseOk = 0;
-          for (var ii = 0; ii < ph.increments.length; ii++) {
-            var incX = ph.increments[ii];
-            if (incX.status === "done") {
-              phaseOk++;
-              continue;
-            }
-            state.current = incX.id;
-            var okInc = await runIncrement(incX);
-            if (okInc) phaseOk++;
+          node.status = "running";
+          var kids = node.children || [];
+          for (var ci = 0; ci < kids.length; ci++) {
+            await executeNode(kids[ci]);
+            syncPlanState(state);
           }
-          ph.status = phaseOk === ph.increments.length ? "done" : phaseOk > 0 ? "partial" : "fail";
+          node.status = rollup(node);
+          syncPlanState(state);
           saveRuns();
+          return node.status === "done";
         }
 
-        // 重建扁平 plan（从阶段汇总，续跑不重复）
-        state.plan = [];
-        state.phases.forEach(function (p) {
-          (p.increments || []).forEach(function (x) {
-            state.plan.push({ id: x.id, goal: x.goal, verify: x.verify, status: x.status });
-          });
-        });
-
+        await executeNode(state.tree);
+        syncPlanState(state);
         state.current = null;
         state.phase = "done";
-        state.status = state.phases.every(function (p) { return p.status === "done"; }) ? "done" : "partial";
+        state.status = state.tree.status === "done" ? "done" : "partial";
         saveRuns();
         return {
           runId: state.runId,
@@ -782,7 +797,7 @@ export function apply(ctx) {
     },
   });
 
-  // 主 agent 的系统提示词：告诉模型 AutoHarness 是什么、增量格式、何时用
+  // 主 agent 的系统提示词：告诉模型 AutoHarness 是什么、递归拆解契约、何时用
   var systemPrompt = ctx.get("systemPrompt");
   if (systemPrompt && typeof systemPrompt.section === "function") {
     try {
@@ -791,14 +806,19 @@ export function apply(ctx) {
         order: 130,
         text: [
           "AutoHarness（autoharness 插件）：当用户给出「需要多步实现 + 需要客观验收」的复杂任务（包括大型项目）时，可用 autoharness_run 工具执行。",
-          "采用两层拆解：需求 → 2-5 个阶段（每个阶段是一个可独立验收的子项目）→ 每个阶段 2-4 个可验证增量 → 每个增量跑完整闭环。",
-          "增量格式：[{id, goal, verify}]",
-          "- id：A1、A2… 递增，按依赖顺序；",
-          "- goal：一句话目标；",
-          "- verify：具体可执行的验收方式（命令/断言/检查点），不是空泛的『完成 XX』。",
-          "执行链路：planner 拆阶段 → 逐阶段：planner 拆增量 → executor 实现 → verifier 独立验证（code 跑测试/doc 查结构/research 查来源/data 校验格式/design 查视觉/manual 尽力判定）→ 失败时 reflector 反思并修复重试（最多 3 次）。全程无人工闸门，自动跑完；不确定处由 verifier 给出最可能判定并注明。",
-          "支持 cwd 指定子代理工作目录（用于改造外部项目）；支持 resume 传已有 runId 续跑未完成的阶段和增量（超时/中断后接着跑）。",
-          "何时用：任务复杂、可拆解、需要客观验收（跑测试、查产出）。何时不用：一句话能答完的、纯聊天、不需要验证的。",
+          "采用递归拆解：任务 → planner 逐层判断「这个节点是否已经小到可以一次执行 + 验证」。能拆就返回子节点继续拆，不能拆就返回叶子；直到每个叶子都能独立执行并闭环验证。",
+          "拆解契约（每次 planner 只返回二选一）：",
+          '{"leaf": true, "goal": "一句话目标", "verify": "可执行的验收方式"}',
+          '{"leaf": false, "children": [{"title": "...", "goal": "...", "verify": "...", "leaf": true}, ...]}',
+          "- 子项 leaf:true：直接成为叶子，不会再调用 planner；",
+          "- 子项 leaf:false：继续递归拆；",
+          "- verify 必须是可执行/可核对的验收方式（命令、断言、文件检查点、证据清单），不是空泛的『完成 XX』。",
+          "叶子判定：一次执行能完成，且 verify 能用命令/断言/文件检查点核对，就是叶子；否则继续拆。",
+          "执行闭环：叶子按数组顺序串行 → executor 实现 → verifier 独立验证（code 跑测试/doc 查结构/research 查来源/data 校验格式/design 查视觉/manual 尽力判定）→ 失败 reflector 反思并修复重试（最多 3 次）。失败分支不阻塞兄弟分支；子节点状态上卷到父节点（全 done → done，部分完成 → partial，全失败 → fail）。",
+          "上下文最小化：planner 每次只看整体任务 + 当前节点；executor/verifier 只看叶子目标与验收，不传整棵计划树。",
+          "预算：最大深度 5 层、规划调用最多占子代理总预算的 40%（约 36 次）。到限时把当前节点当作叶子继续执行，不丢内容；planner 给多少子项就收多少，不截断（>8 个会记告警）。",
+          "支持 cwd 指定子代理工作目录（用于改造外部项目）；支持 resume 传已有 runId 续跑，跳过已完成子树，旧格式 run 会自动迁移后继续。",
+          "何时用：任务复杂、可递归拆解、需要客观验收（跑测试、查产出）。何时不用：一句话能答完的、纯聊天、不需要验证的。",
         ].join("\n"),
       });
     } catch (e) {
