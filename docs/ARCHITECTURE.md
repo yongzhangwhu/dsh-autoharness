@@ -149,11 +149,13 @@ grow(node, depth):
 `children|subtasks|items|increments|phases`). Child IDs are path-based and deterministic.
 Planning uses a coarse `maxLeaves = (90 - 36) / 2 = 27` only to stop drilling. After
 `planTree` returns, the host recomputes the final cap from the calls actually used:
-`max(1, floor((90 - planCalls) / 2))` (up to 45). Leaves above the final cap are kept
-with `overCap: true` and `status: "pending"` and a `leafcap` warning is recorded. They
-are **not executed in this run** (the run ends `partial` with a `leaf-cap-skipped`
-warning); `resume` clears `overCap` and executes them with a fresh budget. Nothing is
-dropped or truncated.
+`max(1, floor((90 - planCalls) / 2))` — up to 44 when `planCalls ≥ 1` (45 is only the
+theoretical value when `planCalls = 0`). Leaves above the final cap are kept
+with `overCap: true` and `status: "pending"` and a `leaf-cap` warning is recorded (the
+planning-time event is called `leafcap`; the host rebuilds it as `leaf-cap` after the
+final cap is known). They are **not executed in this run** (the run ends `partial` with
+a `leaf-cap-skipped` warning); `resume` clears `overCap` and executes them with a fresh
+budget. Nothing is dropped or truncated.
 
 ### Execution loop
 
@@ -183,7 +185,7 @@ A run is limited to **90 subagent calls** (`MAX_CALLS`), shared by planning and 
 Planning may use at most **36** calls (40%) and stops at depth **5**; the planning-time
 coarse leaf cap is `(90 - 36) / 2 = 27`. After planning, the host recomputes the final
 cap as `max(1, floor((90 - planCalls) / 2))`, so a tree planned with 1 call can execute
-up to 44/45 leaves in one run. When the final cap is exceeded, the current node becomes a
+up to 44 leaves in one run (45 only when `planCalls = 0`). When the final cap is exceeded, the current node becomes a
 leaf (goal/verify preserved); leaves above the final cap get `overCap: true`, stay
 `pending`, and are skipped in this run (warning), so the run ends `partial`; `resume`
 gives a fresh budget and clears `overCap`. When the **execution** budget runs out mid-run,
@@ -262,7 +264,9 @@ step and no external dependencies beyond React from DSH.
 - **Detail rendering** is tolerant of old data: plan items without `status` get their
   state derived from the execution trace (`执行 P1.1` / `验证 P1.1` → running/done/fail),
   a leaf phase uses `nodeId` to look up its synthetic panel row (`<id>-A1`) without
-  rendering the same ID twice, and object-shaped errors are stringified.
+  rendering the same ID twice, and object-shaped errors are stringified. Done runs keep
+  historical warnings in the detail view; the task-list `⚠ N` badge is shown only for
+  non-done runs.
 - **Theming**: `data-theme` / `prefers-color-scheme` drive a dark/light palette; the
   light/dark choice is remembered in `localStorage`.
 

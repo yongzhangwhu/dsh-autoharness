@@ -158,7 +158,7 @@ const preview = previewIds(
   10
 );
 eq("preview: 只列前 10 个", preview.shown.length, 10);
-check("preview: 带等 N 个", preview.text.indexOf("等 15 个") >= 0, preview.text);
+check("preview: 带共 N 个", preview.text.indexOf("共 15 个") >= 0, preview.text);
 check("preview: 不列第 11 个 id", preview.text.indexOf("P11") < 0, preview.text);
 
 {

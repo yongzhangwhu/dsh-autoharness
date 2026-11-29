@@ -511,7 +511,7 @@ try {
     check("场景6d: 两类 pending 不重复计数", budgetWarning.pendingLeaves + budgetWarning.overCapLeaves === pendingLeaves.length, JSON.stringify(budgetWarning));
   }
   const skipStep = r.steps.find((s) => s.label === "跳过超限叶子");
-  check("场景6d: 超限 step 只列前 10 个", !!skipStep && skipStep.detail.indexOf("等 " + overCapLeaves.length + " 个") >= 0, skipStep ? skipStep.detail : "缺少 step");
+  check("场景6d: 超限 step 只列前 10 个", !!skipStep && skipStep.detail.indexOf("共 " + overCapLeaves.length + " 个") >= 0, skipStep ? skipStep.detail : "缺少 step");
   const skipWarning = (persisted.warnings || []).find((w) => w.kind === "leaf-cap-skipped");
   check("场景6d: 超限 warning 只存前 10 个 id", !!skipWarning && skipWarning.skippedLeaves.length === 10, skipWarning ? String(skipWarning.skippedLeaves.length) : "缺少 warning");
 }

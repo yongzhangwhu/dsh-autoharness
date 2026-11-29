@@ -612,6 +612,7 @@ async function main() {
     check("树形 state: 叶子增量用独立 id", p1aRows.length === 1, "ids=" + idRows.join(","));
     const tt = textOf(tree);
     check("树形 state: 叶子 goal/verify 可见", tt.indexOf("实现唯一叶子") >= 0 && tt.indexOf("检查唯一叶子") >= 0, tt.slice(0, 180).replace(/\s+/g, " "));
+    check("done run 详情保留历史告警", tt.indexOf("告警 · 1 条") >= 0 && tt.indexOf("历史运行留下的告警") >= 0, tt.slice(0, 260).replace(/\s+/g, " "));
 
     // live 树 run：焦点落到展示 id P1-A1；点导图节点后链路用 nodeId 找回 P1 的步骤
     let backLiveTree = buttonByText("任务") || buttonByText("← 任务列表");
