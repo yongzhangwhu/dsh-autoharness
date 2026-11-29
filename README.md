@@ -9,9 +9,9 @@
 
 ![How AutoHarness works](docs/workflow-poster.png)
 
-*Four small roles share one verifiable loop: the planner picks one increment, the executor builds it, an independent verifier runs the check, and a failed increment goes to the reflector before being retried. Every pass is stacked into the project; the run ends only when the original acceptance criteria are met.*
+*Four small roles share one verifiable loop: the planner recursively splits the request until each leaf can be executed and verified in one step, the executor builds a leaf, an independent verifier runs its `verify` contract, and a failed leaf goes to the reflector before being retried. Every pass is stacked into the project; the run ends only when the original acceptance criteria are met.*
 
-A DSH plugin that turns "one-shot subagent calls" into a loop: a planner splits the request into phases and small *verifiable increments*, an executor implements each increment, an independent verifier checks the acceptance criteria, and a reflector writes a diagnosis when verification fails so the next attempt can fix it. Everything runs without human gates and is recorded, so you can watch it live in the bundled panel or inspect it later.
+A DSH plugin that turns "one-shot subagent calls" into a loop: a planner recursively decomposes the request into executable, *verifiable leaves*, an executor implements each leaf, an independent verifier checks its acceptance criteria, and a reflector writes a diagnosis when verification fails so the next attempt can fix it. Everything runs without human gates and is recorded, so you can watch it live in the bundled panel or inspect it later.
 
 It is a practical implementation of the ideas behind **Harness-of-Harness** (see [Acknowledgements](#acknowledgements)) on top of DSH's subagent runtime.
 
@@ -20,11 +20,11 @@ It is a practical implementation of the ideas behind **Harness-of-Harness** (see
 ## What you get
 
 - **One tool, whole loop** — `autoharness_run` plans, executes, verifies and retries; the caller just gets a `runId`, the plan and every step.
-- **Two-level breakdown** — requirement → 2–5 phases → 2–4 increments per phase, each increment carrying a concrete `verify` contract (a command, an assertion, a checklist item).
+- **Recursive breakdown** — the planner repeatedly asks "is this node small enough to execute and verify in one shot?"; it either returns a leaf with a concrete `verify` contract (a command, an assertion, a checklist item) or children to recurse into. It stops at depth 5, a 36-call planning budget, or the estimated leaf cap, and keeps everything it has already planned.
 - **Independent verification** — the verifier is a fresh subagent that must actually run the check and answer `VERDICT: PASS|FAIL`, with a per-task-type scoring rubric (`code`, `doc`, `research`, `data`, `design`, `manual`).
-- **Reflect-and-repair** — up to 3 attempts per increment; a failure produces a reflector diagnosis that is fed into the "fix" prompt.
-- **Resumable** — `resume: "<runId>"` continues a run from its first unfinished phase/increment (after a timeout, a crash or a DSH restart).
-- **Live panel** — home, task list, and a per-task detail view (phases, increments, verification status, execution trace, errors). Progress refreshes every 2.5 s while a run is active.
+- **Reflect-and-repair** — up to 3 attempts per leaf; a failure produces a reflector diagnosis that is fed into the "fix" prompt.
+- **Resumable** — `resume: "<runId>"` continues a run from its first unfinished leaf (after a timeout, a crash or a DSH restart); older two-level runs are migrated to leaf children automatically.
+- **Live panel** — home, task list, and a per-task detail view (recursive plan tree, leaf status, execution trace, errors). Progress refreshes every 2.5 s while a run is active.
 - **Local by default** — state lives in `~/.dsh/autoharness-runs.json`; nothing is uploaded anywhere by the plugin.
 
 ## Install
@@ -69,7 +69,7 @@ The agent calls:
 | Parameter | Required | Notes |
 |---|---|---|
 | `task` | one of `task` / `resume` | What to build or research. |
-| `resume` | one of `task` / `resume` | Existing `runId`; completed phases/increments are skipped, the rest continues. |
+| `resume` | one of `task` / `resume` | Existing `runId`; completed leaf subtrees are skipped, the rest continues. |
 | `type` | no (`code`) | Selects the verifier strategy and rubric. |
 | `acceptance` | no | One criterion per line; becomes part of the verifier prompt. |
 | `cwd` | no | Working directory for the spawned subagents. |
@@ -81,8 +81,8 @@ The agent calls:
 | Page | What it shows |
 |---|---|
 | Home | Currently running task, totals, success rate, recent tasks |
-| Task list | Runs grouped into running / done / failed-or-interrupted, with status, increment and step counts, current increment, time |
-| Task detail | Full task text, acceptance criteria, current increment, pass counters, phases & increments (each with its verify contract), plan, execution trace (planner / executor / verifier / reflector), error + stack, delete |
+| Task list | Runs grouped into running / done / failed-or-interrupted, with status, leaf and step counts, current leaf, time |
+| Task detail | Full task text, acceptance criteria, current leaf, pass counters, recursive plan tree (each leaf with its verify contract), flattened plan, execution trace (planner / executor / verifier / reflector), error + stack, delete |
 | Guide | In-app explanation of the five-stage flow and core concepts |
 
 Runs left in `planning` / `executing` when DSH stops are marked `interrupted` on the next start, so the panel never shows a phantom "running" task.
@@ -104,43 +104,52 @@ The panel is just a client of these routes; they are stable enough to build your
 requirement
    │
    ▼
-planner ── 2–5 phases (each independently acceptable)
+planner ── decide: leaf, or children to recurse into?
+   │        {"leaf": true, "goal": "...", "verify": "..."}
+   │        {"leaf": false, "children": [...]}
    │
-   ▼  for every phase
-planner ── 2–4 verifiable increments {id, goal, verify}
+   ├─ children leaf:true  → executable leaf (no extra planner call)
+   └─ children leaf:false → recurse until it becomes a leaf
    │
-   ▼  for every increment
+   ▼  for every leaf, in array order
 executor ── implement ──► verifier ── PASS ──► done
    ▲                         │
    └──── reflect & retry ◄───┘ FAIL (up to 3 attempts)
+
+parent.status = done | partial | fail   (rolled up from children)
+run.status    = done | partial          (run never becomes "fail")
 ```
 
 - The loop lives in host code (`index.js`), not in a model prompt, so it is deterministic.
 - Every role is a **fresh subagent** (`startActivation` + `delivery: "caller"`); no cross-turn context leaks into the next role.
-- A run has a budget of 90 subagent calls; hitting it fails the run with a clear error instead of looping forever.
-- State is written to disk after every meaningful step, which is what makes `resume` possible.
+- Planning and execution share a budget of 90 subagent calls: planning may use at most 36 (40%), max depth is 5, and the estimated leaf cap is `(90 - 36) / 2 = 27`. If execution runs out of budget, remaining leaves are kept as `pending` and the run ends as `partial` with a warning instead of an error.
+- Planner output is never truncated: 6 children means 6 children; more than 8 or more than the leaf cap only records a warning (extra leaves stay `pending`, nothing is dropped).
+- State is written to disk after meaningful steps (including each planning split), which is what makes `resume` possible. Legacy runs with `phases[].increments` are migrated to leaf children on resume.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the data model, statuses and verification strategies.
 
 ## Scope
 
-Implemented: real execution engine, two-level planning, per-type verification, retry/reflect, resume, persistent run state, web routes, panel.
+Implemented: real execution engine, recursive planning down to executable leaves, per-type verification, retry/reflect, resume + legacy migration, persistent run state, web routes, panel.
 
-Not implemented (kept in [docs/DESIGN.md](docs/DESIGN.md) as the original design): human gates (plan review / pause / stop), budget editing, git snapshots per increment, pause/resume from the panel, SQLite ledger.
+Not implemented (kept in [docs/DESIGN.md](docs/DESIGN.md) as the original design): human gates (plan review / pause / stop), budget editing, git snapshots per leaf, pause/resume from the panel, SQLite ledger.
 
 ## Development
 
 No build step: the host half is plain ESM (`index.js`), the client half is a browser module (`client.js`) loaded by the DSH client loader.
 
 ```bash
-npm test          # panel interaction harness + host route harness (self-contained fixtures)
+npm test          # plan tree + integration + panel + host route + verdict harnesses
 npm run preview   # render the detail page to test/out/run-detail.html
 ```
 
 | Test | Covers |
 |---|---|
-| `test/panel-harness.mjs` | Panel rendering and navigation with a minimal React shim + fake `fetch`: task list, done/running/error/interrupted detail, polling does not overwrite the selected run, back navigation |
+| `test/plan-tree.mjs` | Pure plan-tree logic with a scripted fake planner: parse aliases/fences/arrays, leaf-vs-split decision, depth/budget/leaf-cap stops, no truncation, id uniqueness, status rollup, legacy migration, panel view (no duplicated leaf id) |
+| `test/integration-recursive.mjs` | Real `autoharness_run` loop with fake subagents: recursive split → serial leaf execution, sibling failure does not block, rollup → run status, execution-budget exhaustion keeps pending leaves, resume skips done, legacy migration, `syncPlanState` panel derivation |
+| `test/panel-harness.mjs` | Panel rendering and navigation with a minimal React shim + fake `fetch`: task list, done/running/error/interrupted/tree detail, no duplicate leaf row, polling does not overwrite the selected run, back navigation |
 | `test/host-routes.mjs` | Host web routes with a temp `HOME` copy of the run file: route registration, list/detail, 404, startup `interrupted` marking, file left untouched elsewhere |
+| `test/verdict.mjs` | `judgeVerdict` regression cases (VERDICT line, MAIN_EXIT, negative tests) |
 
 To try the tests against your own history:
 
@@ -155,6 +164,7 @@ Project layout:
 ```
 dsh-autoharness/
 ├─ index.js              # host half: tool + run store + web routes
+├─ lib/plan-tree.mjs     # pure recursive plan tree + injected-spawn planner
 ├─ client.js             # browser half: sidebar panel + task detail
 ├─ cordis.patch.yml      # bundle layer that inserts the host plugin
 ├─ package.json          # dsh.bundle.patch + dsh.client metadata

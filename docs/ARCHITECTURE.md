@@ -44,69 +44,129 @@ empty.
   "task": "给博客项目补一个 RSS 订阅接口 …",
   "type": "code",                 // code | doc | research | data | design | manual
   "acceptance": "GET /feed.xml 返回合法 RSS 2.0\npnpm test 全绿",
-  "status": "executing",          // see statuses below
+  "status": "executing",          // run-level: planning | executing | done | partial | error | interrupted
   "phase": "executing",           // coarse phase: planning | executing | done
-  "current": "P1-A2",             // increment currently being worked on
+  "current": "P1.2",              // leaf currently being worked on
+  "planningComplete": true,       // false while planTree is still growing the tree
   "createdAt": 1795964400000,
   "updatedAt": 1795965960000,
-  "phases": [
-    {
-      "id": "P1",
-      "title": "Feed 渲染层",
-      "goal": "把文章数据转成合法的 RSS 2.0 XML",
-      "verify": "check-feed 脚本校验通过",
-      "status": "executing",
-      "increments": [
-        { "id": "P1-A1", "goal": "…", "verify": "…", "status": "done" },
-        { "id": "P1-A2", "goal": "…", "verify": "…", "status": "pending" }
-      ]
-    }
+  "tree": {                       // recursive plan tree; root = the whole task
+    "id": "root",
+    "title": "给博客项目补 RSS …",
+    "goal": "…",
+    "verify": "…",
+    "leaf": false,
+    "status": "executing",
+    "children": [
+      {
+        "id": "P1",
+        "title": "Feed 渲染层",
+        "goal": "把文章数据转成合法的 RSS 2.0 XML",
+        "verify": "check-feed 脚本校验通过",
+        "leaf": false,
+        "status": "executing",
+        "deps": [],
+        "children": [
+          { "id": "P1.1", "title": "XML 骨架", "goal": "…", "verify": "…", "leaf": true, "status": "done", "children": [], "increments": [], "deps": [] },
+          { "id": "P1.2", "title": "转义", "goal": "…", "verify": "…", "leaf": true, "status": "pending", "children": [], "increments": [], "deps": [] }
+        ]
+      }
+    ]
+  },
+  "phases": [                     // panel view of tree.children
+    { "id": "P1", "title": "Feed 渲染层", "status": "executing", "leaf": false,
+      "increments": [             // leaves under this phase (derived)
+        { "id": "P1.1", "nodeId": "P1.1", "goal": "…", "verify": "…", "status": "done" }
+      ] }
   ],
-  "plan": [                       // flattened view of all increments
-    { "id": "P1-A1", "goal": "…", "verify": "…", "status": "done" }
+  "plan": [                       // flattened leaves, for compatibility
+    { "id": "P1.1", "goal": "…", "verify": "…", "status": "done" }
   ],
   "steps": [                      // execution trace, append-only
-    { "agent": "planner", "label": "拆解项目阶段", "status": "done", "detail": "2 个阶段" }
+    { "agent": "planner", "label": "拆解 P1", "status": "done", "detail": "2 个子节点（深度 1）" }
+  ],
+  "warnings": [                   // non-fatal: >8 children, leaf cap, execution budget
+    { "kind": "execution-budget", "message": "…", "at": 1795965900000 }
   ],
   "error": "…",                   // present when status === "error"
   "stack": "…"
 }
 ```
 
-Runs written by older versions may have `plan` but no `phases`, and plan items
-without `status`. The panel handles both shapes (see [Client half](#client-half--clientjs)).
+A node is `{id, title, goal, verify, leaf, status, children[], increments[], deps[]}`.
+Only `leaf: true` nodes execute the executor/verifier/reflector loop; branch nodes just
+aggregate child status. `increments` on the tree are derived (a leaf keeps `[]`; the panel
+view replaces a top-level leaf phase with one synthetic child `<id>-A1` so the same id is
+not rendered twice). IDs are path-style: `P1`, `P1.1`; migrated legacy increment IDs
+(`P1-A1`) are preserved.
+
+Runs written by older versions may have `plan` but no `tree`/`phases[]`, or
+`phases[].increments` without `children`. On resume, `normalizeNode` migrates the old
+shape into leaf children. The panel also tolerates plan items without `status`.
 
 ### Statuses
 
 | Status | On | Meaning |
 |---|---|---|
-| `planning` | run | planner is splitting the requirement into phases |
-| `executing` | run / phase | loop is running |
-| `pending` | phase / increment | not started |
-| `done` | run / phase / increment / step | passed |
-| `partial` | run / phase | finished, but not every increment/phase passed |
-| `fail` | phase / increment / step | verification failed (increment: after 3 attempts) |
-| `error` | run | the loop threw (budget exceeded, subagent failure, …) |
+| `planning` | run | planner is recursively splitting the requirement |
+| `executing` | run / branch | loop is running |
+| `pending` | branch / leaf / step | not started (also used for leaves left over when the budget runs out) |
+| `done` | run / branch / leaf / step | passed (branch: all children done) |
+| `partial` | run / branch | finished, but not every child passed or is still pending |
+| `fail` | branch / leaf / step | verification failed (leaf: after 3 attempts); a branch is `fail` when all children failed |
+| `error` | run | the loop threw an unexpected error |
 | `interrupted` | run | left unfinished when DSH stopped |
+
+Run-level status is only `done` / `partial` for completed runs (all-fail and
+budget-exhausted runs are `partial`); `fail` is a node-level status.
+
+### Planning loop
+
+One planner call returns exactly one of:
+
+```jsonc
+{ "leaf": true, "goal": "…", "verify": "…" }
+{ "leaf": false, "children": [ { "title": "…", "goal": "…", "verify": "…", "leaf": true }, … ] }
+```
+
+`planTree({task, type, acceptance, spawn, maxDepth, planBudget, maxLeaves, promptFor, onStep})`
+in `lib/plan-tree.mjs`:
+
+```
+grow(node, depth):
+    if depth >= 5 or planCalls >= 36 or leafCount >= maxLeaves:
+        makeLeaf(node)                      # keep current goal/verify, default verify if missing
+    else:
+        parsed = parseNodePlan(await spawn("planner", prompt(node)))
+        if parsed says leaf or has no children: makeLeaf(node, parsed)
+        else:
+            node.children = buildChildren(node, parsed.children)   # no truncation
+            for each child: leaf:true → makeLeaf; leaf:false → grow(child, depth + 1)
+```
+
+`parseNodePlan` tolerates code fences, surrounding prose, a root array, and field aliases
+(`goal|objective|title`, `verify|accept|acceptance`, `leaf|isLeaf|splittable`,
+`children|subtasks|items|increments|phases`). Child IDs are path-based and deterministic.
+`maxLeaves` is `(90 - 36) / 2 = 27`; when planner output exceeds it, the extra leaves are
+kept with `status: "pending"` and a `leafcap` warning is recorded — nothing is dropped.
 
 ### Execution loop
 
 ```
-spawn(planner)            → 2–5 phases
-for each phase (skip if status === "done"):
-    if phases have no increments yet:
-        spawn(planner)    → 2–4 increments {id, goal, verify}
-    for each increment (skip if status === "done"):
-        attempts = 0
-        do:
-            spawn(executor)            // implement / fix with previous feedback
-            spawn(verifier)            // must output "VERDICT: PASS|FAIL"
-            attempts++
-            if FAIL and attempts < 3:  spawn(reflector) → feedback
-        until PASS or attempts == 3
-    phase.status = done | partial | fail
-plan = flatten(phases.increments)
-run.status = done | partial
+executeNode(node):
+    if node.status === "done": return                 # resume skips completed subtrees
+    if node.leaf:
+        for attempts 1..3:
+            spawn(executor)  → implement / fix with previous feedback
+            spawn(verifier)  → must output "VERDICT: PASS|FAIL"
+            if FAIL and attempts < 3: spawn(reflector) → feedback
+        leaf.status = done | fail
+    else:
+        for child in node.children (array order):
+            executeNode(child)                        # a failure does not block siblings
+        node.status = rollup(node)                    # all done → done; all fail → fail; else partial
+
+run.status = root.status === "done" ? "done" : "partial"
 ```
 
 Every role is a **fresh subagent** started with
@@ -114,9 +174,14 @@ Every role is a **fresh subagent** started with
 and awaited through `act.result`. Because `delivery` is `caller`, the loop owns the
 await and does not depend on parent-agent notifications.
 
-A run is limited to **90 subagent calls** (`MAX_CALLS`); going over fails the run with
-an explicit error instead of looping indefinitely. The tool timeout is one hour, and
-`resume` exists for the cases where even that is not enough.
+A run is limited to **90 subagent calls** (`MAX_CALLS`), shared by planning and execution.
+Planning may use at most **36** calls (40%) and stops at depth **5**; the leaf cap is
+estimated as `(90 - 36) / 2 = 27` leaves. When the planning budget/leaf cap is reached,
+the current node becomes a leaf (goal/verify preserved) and any extra leaves stay
+`pending` with a warning. When the **execution** budget runs out, the budget error is
+caught: already-finished leaves keep their status, remaining leaves are marked `pending`,
+and the run ends as `partial` with an `execution-budget` warning instead of `error`.
+The tool timeout is one hour, and `resume` exists for the cases where even that is not enough.
 
 ### Verification strategies
 
@@ -138,12 +203,14 @@ explicit non-zero `exit code` in the verifier text also forces a failure.
 
 `autoharness_run({ resume: "<runId>" })`:
 
-1. Loads the existing run, resets `status`/`phase` to `executing`, clears `error`.
-2. Skips phases with `status === "done"`, and increments with `status === "done"`.
-3. Re-splits a phase only if it has no increments yet (so a crash between "phase
-   planned" and "phase executed" does not lose the plan).
-4. Rebuilds the flat `plan` from phases at the end, so resent resumes do not duplicate
-   entries.
+1. Loads the existing run, resets `status`/`phase` to `executing`, clears `error`. If the
+   previous process died in the middle of planning (`planningComplete === false`), the
+   half-built tree is discarded and planning restarts.
+2. Normalizes the tree: a current-format tree is kept (child statuses are rolled up), and
+   a legacy run with `phases[].increments` is migrated to leaf children with the old IDs.
+3. `executeNode` skips any subtree whose status is `done`; failed and pending leaves run again.
+4. Rebuilds `state.phases` (panel view) and `state.plan` (flattened leaves) afterwards,
+   so repeated resumes do not duplicate entries.
 
 `cwd` and `type` are taken from the run (not re-supplied), because they are part of
 the original contract.
@@ -181,8 +248,9 @@ step and no external dependencies beyond React from DSH.
   run), and `/v1/runs` every 4 s for the list. Selection lives in a ref so the poll
   never overwrites what the user is reading.
 - **Detail rendering** is tolerant of old data: plan items without `status` get their
-  state derived from the execution trace (`执行 A1` / `验证 A1` → running/done/fail),
-  phases without increments say so, and object-shaped errors are stringified.
+  state derived from the execution trace (`执行 P1.1` / `验证 P1.1` → running/done/fail),
+  a leaf phase uses `nodeId` to look up its synthetic panel row (`<id>-A1`) without
+  rendering the same ID twice, and object-shaped errors are stringified.
 - **Theming**: `data-theme` / `prefers-color-scheme` drive a dark/light palette; the
   light/dark choice is remembered in `localStorage`.
 
@@ -193,8 +261,11 @@ the tool (the tool needs an agent context). Real runs start from the conversatio
 
 | File | What it does |
 |---|---|
-| `test/panel-harness.mjs` | Loads `client.js` into `vm` with a ~150-line React shim (hooks, refs, effects), fake `fetch`, manual timers; drives the panel through list → detail → back → poll and asserts on the rendered text tree. `AH_RUNS=…` replays real history. |
+| `test/plan-tree.mjs` | Pure plan-tree logic with a scripted fake planner: `parseNodePlan` aliases/fences/arrays, `decideNode` depth/budget/leaf-cap stops, no truncation, unique path-style IDs, rollup, legacy migration, `panelPhasesFromTree` (no duplicated leaf ID). |
+| `test/integration-recursive.mjs` | Imports `index.js` with fake `subagents`/`agent`/`webServer` and drives `autoharness_run`: recursive split → serial leaf execution, sibling failure does not block, rollup → run status, execution-budget exhaustion keeps pending leaves and returns `partial`, resume skips `done`, legacy migration, `/state` panel derivation. |
+| `test/panel-harness.mjs` | Loads `client.js` into `vm` with a ~150-line React shim (hooks, refs, effects), fake `fetch`, manual timers; drives the panel through list → detail → back → poll and asserts on the rendered text tree. Also covers a recursive-tree state where a top-level leaf phase must not render the same ID twice. `AH_RUNS=…` replays real history. |
 | `test/host-routes.mjs` | Imports `index.js` with a fake `ctx`, captures the routes, and calls them against a temp `HOME` copy of the run file. Verifies registration, payloads, 404, interrupted marking, and that other runs are untouched. |
+| `test/verdict.mjs` | `judgeVerdict` regression cases (VERDICT line, MAIN_EXIT, negative tests). |
 | `test/render-preview.mjs` | Serializes the rendered panel to a standalone HTML file (fixture data, 420 px stage) for visual review and the screenshots in `docs/`. |
 
 `test/fixtures/demo-runs.json` holds three fictional runs (running, done, failed) and
