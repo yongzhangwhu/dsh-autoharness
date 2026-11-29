@@ -508,15 +508,16 @@ window.__ModuleLoader__.load({
           h("span", { style: { display: "flex", alignItems: "center", gap: 4 } },
             open ? ["mini", "compact", "full"].map(function (k) {
               var lb = k === "mini" ? "迷你" : k === "compact" ? "紧凑" : "标准";
-              return h("button", { key: k, className: "btn " + (mode === k ? "p" : "g"), style: { padding: "2px 7px", fontSize: 11 }, onClick: function () { setSize(k); } }, lb);
+              return h("button", { type: "button", key: k, className: "btn " + (mode === k ? "p" : "g"), style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setSize(k); } }, lb);
             }) : null,
-            h("button", { className: "btn g", style: { padding: "2px 8px", fontSize: 11 }, onClick: function () { setOpen(!open); } }, open ? "收起导图" : "展开导图"))),
+            h("button", { type: "button", className: "btn g", style: { padding: "2px 8px", fontSize: 11 }, onClick: function () { setOpen(!open); } }, open ? "收起导图" : "展开导图"))),
         strip,
         open ? h("div", { style: { marginTop: 6, display: "flex", alignItems: "center", gap: 6 } },
           h("span", { className: "mono faint", style: { fontSize: 11 } }, "大小"),
-          h("button", { className: "btn g", style: { padding: "1px 7px", fontSize: 12 }, onClick: function () { setZoom(Math.max(0.5, Math.round((zoom - 0.1) * 10) / 10)); } }, "－"),
+          h("button", { type: "button", className: "btn g", style: { padding: "1px 9px", fontSize: 13 }, onClick: function () { setZoom(Math.max(0.5, Math.round((zoom - 0.1) * 10) / 10)); } }, "－"),
           h("span", { className: "mono", style: { fontSize: 11, minWidth: 34, textAlign: "center" } }, Math.round(zoom * 100) + "%"),
-          h("button", { className: "btn g", style: { padding: "1px 7px", fontSize: 12 }, onClick: function () { setZoom(Math.min(1, Math.round((zoom + 0.1) * 10) / 10)); } }, "＋")) : null,
+          h("span", { className: "mono faint", style: { fontSize: 11, marginLeft: 4 } }, "当前 " + (mode === "mini" ? "迷你" : mode === "compact" ? "紧凑" : "标准")),
+          h("button", { type: "button", className: "btn g", style: { padding: "1px 9px", fontSize: 13 }, onClick: function () { setZoom(Math.min(1, Math.round((zoom + 0.1) * 10) / 10)); } }, "＋")) : null,
         open ? h("div", { style: { marginTop: 8 } }, h("svg", { viewBox: "0 0 " + W + " " + H, style: { width: (zoom * 100) + "%", height: "auto", display: "block", overflow: "visible" } }, edges, nodes)) : null);
     }
 
