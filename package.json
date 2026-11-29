@@ -1,6 +1,6 @@
 {
   "name": "dsh-autoharness",
-  "version": "2.1.1",
+  "version": "2.2.1",
   "description": "Autonomous, verifiable task execution for DeepSeek Harness: recursive planning down to executable leaves, independent verification, reflect-and-repair, resume, and a live panel.",
   "keywords": [
     "dsh",
