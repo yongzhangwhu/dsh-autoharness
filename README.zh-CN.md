@@ -118,6 +118,16 @@ DSH 停止时还停在 `planning` / `executing` 的 run，会在下次启动时�
 | `docs/screenshots/panel-list.png` | AutoHarness 面板任务列表：叶子进度条、时长、失败与告警 | 按运行中 / 已完成 / 失败分组的任务列表 |
 | `docs/screenshots/panel-detail.png` | AutoHarness 面板任务详情：计划树、叶子进度与失败续跑卡 | 一条 `partial` run 的计划步，展开计划树 |
 
+## 工具超时
+
+`autoharness_run` 在工具定义里声明了一个协作式超时，避免长任务被宿主用一条看不清原因的错误掐断。默认 **8 小时**，按以下优先级覆盖：
+
+1. 插件 config `toolTimeoutMs`（profile 传入时）；
+2. `~/.dsh/autoharness-config.json`：`{ "toolTimeoutMs": 14400000 }`；
+3. 环境变量 `AH_TOOL_TIMEOUT_MS`。
+
+单位毫秒，超过 Node 定时器上限（约 24.8 天）会被收敛。超时在插件加载时读取，改完要重载插件。被超时截断的调用会返回 `TOOL_TIMEOUT`；run 的状态已落盘，`resume` 会跳过已完成的叶子。
+
 ## HTTP 接口
 
 面板就是这三个只读/删除接口的客户端，可以自己接仪表盘。
@@ -126,6 +136,7 @@ DSH 停止时还停在 `planning` / `executing` 的 run，会在下次启动时�
 |---|---|---|
 | `GET` | `/autoharness/api/state` | 最新一条 run 的完整状态；`?run=<runId>` 取指定 run |
 | `GET` | `/autoharness/api/v1/runs` | run 列表（`runId`、`task`、`type`、`status`、`phase`、`createdAt`、`updatedAt`、`current`、`currentDisplay`、`planCount`、`stepCount`、`warningCount`、`leafTotal`、`leafDone`、`leafFail`、`leafPercent`、`durationMs`） |
+| `GET` | `/autoharness/api/v2/runs` | 与 `v1/runs` 相同，但用 `ctx.effect` 注册，插件热重载后能加载新字段；面板优先请求它 |
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` 删除一条 run |
 | `POST` | `/autoharness/api/start` | `{ "task", "type", "acceptance" }` 把任务作为用户消息注入当前会话，由 agent 自己调用工具；返回 `{ submitted: true }`（没有活跃 agent 时 409）。面板用 `/autoharness/api/v2/start`，它按 effect 注册，插件热重载后能替换 handler |
 

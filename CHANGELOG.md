@@ -37,6 +37,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The tool-call timeout is now configurable and defaults to **8 hours** (previously
+  1 hour): plugin config `toolTimeoutMs`, `~/.dsh/autoharness-config.json`, or
+  `AH_TOOL_TIMEOUT_MS`, clamped to the Node timer limit. A timed-out call keeps the
+  persisted run state, and `resume` skips completed leaves.
 - Polling is lifecycle-aware: `/state` runs every 2.5 s only while the selected
   run is `planning` / `executing` / `running` and stops at `done` / `partial` /
   `error` / `interrupted`; selecting a run or starting a new one re-arms it, and

@@ -27,6 +27,30 @@ export const inject = ["tools", "webServer", "agents"];
 var STORE_KEY = "__dsh_autoharness_store__";
 var RUNS_FILE = path.join(os.homedir(), ".dsh", "autoharness-runs.json");
 
+// 工具调用超时：默认 8 小时，可通过插件 config、用户配置文件或环境变量覆盖。
+// 阶乘：config.toolTimeoutMs > ~/.dsh/autoharness-config.json > AH_TOOL_TIMEOUT_MS > 默认。
+var DEFAULT_TOOL_TIMEOUT_MS = 8 * 60 * 60 * 1000;
+var MAX_TOOL_TIMEOUT_MS = 2147483647; // Node 定时器上限
+var TIMEOUT_CONFIG_FILE = path.join(os.homedir(), ".dsh", "autoharness-config.json");
+
+export function resolveToolTimeoutMs(config, env) {
+  var cfgFile = (env && env.AH_CONFIG_FILE) || TIMEOUT_CONFIG_FILE;
+  var v = config && Number(config.toolTimeoutMs);
+  if (!Number.isInteger(v) || v <= 0) {
+    try {
+      var raw = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+      v = Number(raw && raw.toolTimeoutMs);
+    } catch (e) {
+      v = undefined;
+    }
+  }
+  if (!Number.isInteger(v) || v <= 0) {
+    v = Number(env && env.AH_TOOL_TIMEOUT_MS);
+  }
+  if (!Number.isInteger(v) || v <= 0) v = DEFAULT_TOOL_TIMEOUT_MS;
+  return Math.min(v, MAX_TOOL_TIMEOUT_MS);
+}
+
 // 预算只在这一处定义：规划最多用 40%，剩下的大致按每个叶子 2 次调用估算。
 // MAX_LEAVES 只是规划期粗上限；规划结束后用 applyFinalLeafCap 按实际 planCalls 重算最终上限。
 var MAX_CALLS = 90;
@@ -319,7 +343,9 @@ function applyFinalLeafCap(root, planCalls) {
   return { cap: cap, over: over };
 }
 
-export function apply(ctx) {
+export function apply(ctx, config) {
+  // 工具调用超时：默认 8 小时，插件 config / 配置文件 / 环境变量均可覆盖。
+  var toolTimeoutMs = resolveToolTimeoutMs(config, process.env);
   // 只在冷启动时从磁盘加载并标记中断：热重载时 store 已存在，
   // 不能把还在跑的 run 误标成 interrupted。
   if (!globalThis[STORE_KEY]) loadRuns();
@@ -549,7 +575,7 @@ export function apply(ctx) {
       required: [],
       anyOf: [{ required: ["task"] }, { required: ["resume"] }],
     },
-    timeoutMs: 3600000,
+    timeoutMs: toolTimeoutMs,
     output: {
       schema: {
         type: "object",

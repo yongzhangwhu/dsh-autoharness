@@ -93,6 +93,10 @@ const list = JSON.parse((await call("/autoharness/api/v1/runs", "/autoharness/ap
 const afterRuns = JSON.parse(fs.readFileSync(copyFile, "utf8"));
 
 check("注册了 6 条 web 路由", routes.size === 6, [...routes.keys()].join(", "));
+check("autoharness_run 默认超时 8 小时", tools.some((t) => t.name === "autoharness_run" && t.timeoutMs === 28800000), String((tools.find((t) => t.name === "autoharness_run") || {}).timeoutMs));
+check("超时可被 config 覆盖", mod.resolveToolTimeoutMs({ toolTimeoutMs: 7200000 }, {}) === 7200000);
+check("超时可被环境变量覆盖", mod.resolveToolTimeoutMs({}, { AH_TOOL_TIMEOUT_MS: "3600000", AH_CONFIG_FILE: path.join(tempHome, "none.json") }) === 3600000);
+check("超时收敛到定时器上限", mod.resolveToolTimeoutMs({ toolTimeoutMs: 99999999999 }, {}) === 2147483647);
 check("注册了 v2 runs 路由", routes.has("/autoharness/api/v2/runs"));
 const listV2 = JSON.parse((await call("/autoharness/api/v2/runs", "/autoharness/api/v2/runs")).body);
 check("v2 runs 与 v1 数据一致", JSON.stringify(listV2.runs) === JSON.stringify(list.runs));

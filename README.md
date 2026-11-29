@@ -120,6 +120,16 @@ The repository ships the workflow poster at the top of this file; the panel itse
 | `docs/screenshots/panel-list.png` | AutoHarness panel — task list with leaf progress bars, durations, failures and warnings | Task list grouped by running / done / failed |
 | `docs/screenshots/panel-detail.png` | AutoHarness panel — task detail: plan tree, leaf progress and failure/resume card | A `partial` run's plan step, with the tree expanded |
 
+## Tool timeout
+
+`autoharness_run` declares a cooperative tool-call timeout, so a long run is not killed by the host with an opaque error. The default is **8 hours**; override it, in order of precedence:
+
+1. plugin config `toolTimeoutMs` (when the profile passes one),
+2. `~/.dsh/autoharness-config.json`: `{ "toolTimeoutMs": 14400000 }`,
+3. environment variable `AH_TOOL_TIMEOUT_MS`.
+
+Values are milliseconds and are clamped to Node's timer limit (~24.8 days). The timeout is read when the plugin loads, so reload the plugin after changing it. A call cut off by the deadline returns `TOOL_TIMEOUT`; the run keeps its persisted state, and `resume` skips completed leaves.
+
 ## HTTP API
 
 The panel is just a client of these routes; they are stable enough to build your own dashboard on.
@@ -128,6 +138,7 @@ The panel is just a client of these routes; they are stable enough to build your
 |---|---|---|
 | `GET` | `/autoharness/api/state` | Full state of the newest run; `?run=<runId>` for a specific run |
 | `GET` | `/autoharness/api/v1/runs` | Run list (`runId`, `task`, `type`, `status`, `phase`, `createdAt`, `updatedAt`, `current`, `currentDisplay`, `planCount`, `stepCount`, `warningCount`, `leafTotal`, `leafDone`, `leafFail`, `leafPercent`, `durationMs`) |
+| `GET` | `/autoharness/api/v2/runs` | Same payload as `v1/runs`, registered through `ctx.effect` so it picks up new fields after a plugin hot reload; the panel tries it first |
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` — delete a run |
 | `POST` | `/autoharness/api/start` | `{ "task", "type", "acceptance" }` — inject the task as a user message so the current session agent calls the tool itself; returns `{ submitted: true }` (409 without an active agent). The panel uses `/autoharness/api/v2/start`, which is effect-scoped so a plugin hot reload can replace its handler |
 

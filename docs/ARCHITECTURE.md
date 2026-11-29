@@ -193,7 +193,10 @@ the budget error is caught: already-finished leaves keep their status, remaining
 non-over-cap leaves are marked `pending`, and the run ends as `partial` with an
 `execution-budget` warning instead of `error` (the over-cap leaves are counted separately
 so they are not double-counted).
-The tool timeout is one hour, and `resume` exists for the cases where even that is not enough.
+The tool-call timeout is configurable: **8 hours by default**, overridden by plugin config
+`toolTimeoutMs`, `~/.dsh/autoharness-config.json`, or `AH_TOOL_TIMEOUT_MS`, and clamped to the
+Node timer limit. A call cut off by the deadline returns `TOOL_TIMEOUT`; the run keeps its
+persisted state, and `resume` skips completed leaves.
 
 ### Verification strategies
 
