@@ -637,7 +637,10 @@ export function apply(ctx, config) {
           runId +
           '。直接调用 autoharness_run 工具并传 resume="' +
           runId +
-          '"，从中断处继续，不要先追问。';
+          '"' +
+          (run.cwd ? ' 和 cwd="' + run.cwd + '"' : "") +
+          "，从中断处继续，不要先追问。" +
+          (run.cwd ? "\n工作目录：" + run.cwd : "");
         agent.followup({
           id: randomUUID(),
           role: "user",
@@ -773,7 +776,8 @@ export function apply(ctx, config) {
 
       var counter = 0;
       var budget = 0;
-      var taskCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : undefined;
+      var taskCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : (state.cwd || undefined);
+      if (taskCwd && !state.cwd) state.cwd = taskCwd;
       async function spawn(role, prompt) {
         if (budget >= MAX_CALLS) {
           var be = new Error("子代理调用预算耗尽（已跑 " + budget + " 次，约 " + state.steps.length + " 条记录）");

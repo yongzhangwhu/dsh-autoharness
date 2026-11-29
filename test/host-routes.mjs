@@ -218,6 +218,18 @@ check("resume 注入用户消息并返回 submitted/agentId",
 check("resume 清掉 pauseRequested",
   (readRunsFile().find((r) => r.runId === "run-demo-done") || {}).pauseRequested === false);
 
+// 带 cwd 的 run：续跑消息必须带上工作目录，避免子代理落到默认目录。
+const store = globalThis["__dsh_autoharness_store__"];
+const runDone = store.runs.get("run-demo-done");
+runDone.cwd = "E:\\tmp\\ah-proj";
+const resumedCwd = await post("/autoharness/api/resume", { runId: "run-demo-done" });
+check("resume 注入消息带 cwd",
+  resumedCwd.status === 200 && !!injected &&
+    injected.content[0].text.indexOf('cwd="E:\\tmp\\ah-proj"') >= 0 &&
+    injected.content[0].text.indexOf("工作目录：E:\\tmp\\ah-proj") >= 0,
+  injected ? injected.content[0].text.slice(0, 160) : "没有注入");
+delete runDone.cwd;
+
 // 其余 run 的内容不应被启动流程改动（除了要被标 interrupted 的那条）
 const keep = afterRuns.filter((r) => r.status !== "interrupted").map((r) => r.runId).sort().join(",");
 const expectKeep = beforeRuns.filter((r) => r.status !== "executing" && r.status !== "planning").map((r) => r.runId).sort().join(",");

@@ -92,6 +92,7 @@ function ids(list) {
 let plannerScript = [];
 let plannerPrompts = [];
 let execCalls = [];
+let cwdCalls = [];
 let verifyCalls = [];
 let reflectCalls = [];
 let verifierPass = () => true;
@@ -107,6 +108,7 @@ const subagents = {
   async startActivation(opts) {
     const role = opts.label;
     const text = (opts.prompt && opts.prompt[0] && opts.prompt[0].text) || "";
+    cwdCalls.push(opts.cwd);
     if (role === "planner") {
       plannerPrompts.push(text);
       const out = plannerScript.shift();
@@ -334,7 +336,10 @@ try {
 
   plannerScript = [];
   verifierPass = () => true;
+  globalThis["__dsh_autoharness_store__"].runs.get(first.runId).cwd = "E:\\tmp\\ah-proj";
+  const cwdStart = cwdCalls.length;
   const second = await run({ resume: first.runId });
+  eq("场景3: 续跑沿用 run.cwd", cwdCalls.slice(cwdStart).length > 0 && cwdCalls.slice(cwdStart).every((c) => c === "E:\\tmp\\ah-proj"), true);
   eq("场景3: 续跑后 done", second.status, "done");
   eq("场景3: 续跑不再规划", plannerPrompts.length, plannerCallsFirst);
   eq("场景3: 续跑跳过已完成叶子", execCalls.filter((x) => x === "P1").length, 1);
