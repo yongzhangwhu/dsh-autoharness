@@ -411,6 +411,19 @@ window.__ModuleLoader__.load({
         else if (g.status && g.status !== "pending") st = g.status;
         return { done: done, st: st };
       };
+      // 每个增量最近一步的提炼：agent + 关键内容（verifier 去 VERDICT 前缀）
+      var stepInfo = function (id) {
+        var steps = run.steps || [];
+        var hit = null;
+        for (var i = steps.length - 1; i >= 0; i--) {
+          var s = steps[i];
+          if (s && s.label && String(s.label).indexOf(id) >= 0) { hit = s; break; }
+        }
+        if (!hit) return "";
+        var d = String(hit.detail || "").replace(/VERDICT\s*[:：]\s*/i, "").replace(/\s+/g, " ").trim();
+        var tag = hit.agent === "executor" ? "执行" : hit.agent === "verifier" ? "验证" : hit.agent === "reflector" ? "修复" : hit.agent === "planner" ? "拆解" : "";
+        return (tag ? tag + " · " : "") + (d.length > 16 ? d.slice(0, 15) + "…" : d);
+      };
 
       var flat = [];
       groups.forEach(function (g) { g.items.forEach(function (x) { flat.push(x); }); });
@@ -429,8 +442,8 @@ window.__ModuleLoader__.load({
       var strip = h("div", { className: "mapstrip" }, chips);
 
       // 展开后的完整导图
-      var W = 340, PAD = 8;
-      var RW = 74, RH = 38, PW = 96, PH = 38, IW = 116, IH = showGoal ? 34 : 24;
+      var W = 356, PAD = 8;
+      var RW = 74, RH = 38, PW = 96, PH = 38, IW = 132, IH = showGoal ? 48 : 34;
       var GX = 18, GY = 8, IS = 4;
       var x0 = PAD, x1 = x0 + RW + GX, x2 = x1 + PW + GX;
 
@@ -492,12 +505,15 @@ window.__ModuleLoader__.load({
               d: "M " + (x1 + PW) + " " + ey + " C " + (x1 + PW + GX / 2) + " " + ey + ", " + (x2 - GX / 2) + " " + (iy + IH / 2) + ", " + x2 + " " + (iy + IH / 2),
               fill: "none", stroke: "var(--border-strong)", strokeWidth: 1,
             }));
+            var info = stepInfo(x.id);
+            var infoLine = info || (st2 === "running" ? "执行中…" : "");
             nodes.push(
               h("rect", { x: x2, y: iy, width: IW, height: IH, rx: 7, fill: c2 + "1a", stroke: c2 + "73" }),
-              h("circle", { cx: x2 + 9, cy: iy + 13, r: 2.5, fill: c2 }),
-              h("text", { x: x2 + 16, y: iy + 13, fill: "var(--foreground)", fontSize: 8.5, fontWeight: 700, fontFamily: "JetBrains Mono, ui-monospace, Consolas, monospace" }, x.id),
-              h("text", { x: x2 + IW - 6, y: iy + 13, textAnchor: "end", fill: "var(--subtle-foreground)", fontSize: 8 }, label(st2)),
-              showGoal ? h("text", { x: x2 + 16, y: iy + 26, fill: "var(--muted-foreground)", fontSize: 8 }, cut(x.goal, 11)) : null);
+              h("circle", { cx: x2 + 9, cy: iy + 12, r: 2.5, fill: c2 }),
+              h("text", { x: x2 + 16, y: iy + 12, fill: "var(--foreground)", fontSize: 8.5, fontWeight: 700, fontFamily: "JetBrains Mono, ui-monospace, Consolas, monospace" }, x.id),
+              h("text", { x: x2 + IW - 6, y: iy + 12, textAnchor: "end", fill: "var(--subtle-foreground)", fontSize: 8 }, label(st2)),
+              showGoal ? h("text", { x: x2 + 16, y: iy + 26, fill: "var(--muted-foreground)", fontSize: 7.6 }, cut(x.goal, 13)) : null,
+              h("text", { x: x2 + 16, y: showGoal ? iy + 40 : iy + 26, fill: "var(--subtle-foreground)", fontSize: 7.6 }, cut(infoLine, 14)));
           });
         }
       });
