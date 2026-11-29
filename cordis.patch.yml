@@ -1,0 +1,5 @@
+# dsh-autoharness bundle 层：插入宿主插件行。
+# 客户端半由 package.json 的 dsh.client 声明驱动（client.js），无需在此声明。
+- insert:
+    - id: dsh-autoharness
+      name: dsh-autoharness

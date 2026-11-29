@@ -1,0 +1,20 @@
+# dependencies
+node_modules/
+
+# local DSH state / build artifacts
+.dsh/
+*.log
+
+# generated test output (previews, screenshots rendered locally)
+test/out/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# local env
+.env
+.env.*

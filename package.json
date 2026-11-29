@@ -1,0 +1,60 @@
+{
+  "name": "dsh-autoharness",
+  "version": "2.1.1",
+  "description": "Autonomous, verifiable task execution for DeepSeek Harness: two-level planning, independent verification, reflect-and-repair, resume, and a live panel.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "autonomous",
+    "harness",
+    "agent-loop",
+    "verification",
+    "subagents"
+  ],
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node test/panel-harness.mjs && node test/host-routes.mjs",
+    "preview": "node test/render-preview.mjs"
+  },
+  "license": "MIT",
+  "author": "AutoHarness contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yongzhangwhu/dsh-autoharness.git"
+  },
+  "homepage": "https://github.com/yongzhangwhu/dsh-autoharness#readme",
+  "bugs": {
+    "url": "https://github.com/yongzhangwhu/dsh-autoharness/issues"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}
