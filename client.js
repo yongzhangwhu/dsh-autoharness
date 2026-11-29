@@ -50,22 +50,21 @@ window.__ModuleLoader__.load({
       ".ah .p-run { background:rgba(125,211,252,.12); border-color:rgba(125,211,252,.3); color:#7dd3fc; }",
       ".ah .p-warn { background:rgba(251,191,36,.12); border-color:rgba(251,191,36,.3); color:#fbbf24; }",
       ".ah .p-q { background:var(--secondary); color:var(--subtle-foreground); }",
-      ".ah .flow { display:flex; gap:12px; overflow-x:auto; padding:2px 2px 6px; }",
-      ".ah .fnode { position:relative; width:76px; height:50px; flex:none; border-radius:10px; border:1px solid var(--border); background:var(--secondary); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; cursor:pointer; transition:box-shadow .12s,border-color .12s,background .12s; }",
-      ".ah .fnode:hover { border-color:var(--border-strong); }",
-      ".ah .fnode.sel { box-shadow:0 0 0 2px var(--accent); }",
-      ".ah .fnode .fid { font-family:'JetBrains Mono',ui-monospace,Consolas,monospace; font-size:10.5px; font-weight:700; color:var(--foreground); }",
-      ".ah .fnode .fst { font-size:9.5px; color:var(--subtle-foreground); }",
-      ".ah .fnode + .fnode::before { content:''; position:absolute; left:-10px; top:50%; width:7px; height:1.5px; background:var(--border-strong); }",
-      ".ah .fnode + .fnode::after { content:''; position:absolute; left:-4px; top:50%; transform:translateY(-50%); border-left:5px solid var(--border-strong); border-top:3px solid transparent; border-bottom:3px solid transparent; }",
-      ".ah .fnode.done { background:rgba(52,211,153,.13); border-color:rgba(52,211,153,.45); }",
-      ".ah .fnode.done .fid { color:#34d399; }",
-      ".ah .fnode.fail { background:rgba(251,113,133,.12); border-color:rgba(251,113,133,.45); }",
-      ".ah .fnode.fail .fid { color:#fb7185; }",
-      ".ah .fnode.run { background:rgba(125,211,252,.12); border-color:rgba(125,211,252,.45); }",
-      ".ah .fnode.run .fid { color:#7dd3fc; }",
-      ".ah .fnode.part { background:rgba(251,191,36,.12); border-color:rgba(251,191,36,.45); }",
-      ".ah .fnode.part .fid { color:#fbbf24; }",
+      ".ah .tree { display:flex; flex-direction:column; gap:2px; }",
+      ".ah .trow { display:flex; align-items:flex-start; gap:7px; padding:7px 8px; border-radius:9px; cursor:pointer; transition:background .12s, box-shadow .12s; }",
+      ".ah .trow:hover { background:var(--secondary); }",
+      ".ah .trow.sel { background:var(--secondary); box-shadow:inset 0 0 0 1px var(--accent); }",
+      ".ah .trow.root { background:var(--secondary); cursor:default; }",
+      ".ah .trow.root .ttext { font-weight:600; }",
+      ".ah .chev { flex:none; width:12px; color:var(--faint); font-size:10px; line-height:18px; text-align:center; }",
+      ".ah .tid { flex:none; font-family:'JetBrains Mono',ui-monospace,Consolas,monospace; font-weight:700; font-size:11px; line-height:18px; }",
+      ".ah .ttext { flex:1; min-width:0; font-size:12px; line-height:1.5; word-break:break-word; }",
+      ".ah .tmeta { flex:none; display:flex; align-items:center; gap:6px; }",
+      ".ah .tincs { margin-left:19px; border-left:1px solid var(--line); padding-left:11px; margin-top:2px; display:flex; flex-direction:column; gap:2px; }",
+      ".ah .tbar { height:3px; border-radius:2px; background:var(--secondary); overflow:hidden; margin-top:5px; }",
+      ".ah .tbar > i { display:block; height:100%; background:var(--ok); }",
+      ".ah .tdot { flex:none; width:7px; height:7px; border-radius:50%; margin-top:6px; }",
+      ".ah .tgoal { flex:1; min-width:0; font-size:12px; line-height:1.45; max-height:35px; overflow:hidden; }",
       ".ah .ok { color:var(--ok); } .ah .fail { color:var(--fail); } .ah .info { color:var(--info); } .ah .muted { color:var(--muted-foreground); } .ah .faint { color:var(--subtle-foreground); }",
       ".ah .dag { display:flex; flex-direction:column; }",
       ".ah .layer { display:flex; align-items:center; gap:10px; }",
@@ -99,10 +98,6 @@ window.__ModuleLoader__.load({
       ".ah.ah-light .p-fail { background:rgba(220,38,38,.1); border-color:rgba(220,38,38,.3); color:#dc2626; }",
       ".ah.ah-light .p-run { background:rgba(8,145,178,.1); border-color:rgba(8,145,178,.3); color:#0891b2; }",
       ".ah.ah-light .p-warn { background:rgba(217,119,6,.1); border-color:rgba(217,119,6,.3); color:#b45309; }",
-      ".ah.ah-light .fnode.done .fid { color:#16a34a; }",
-      ".ah.ah-light .fnode.fail .fid { color:#dc2626; }",
-      ".ah.ah-light .fnode.run .fid { color:#0891b2; }",
-      ".ah.ah-light .fnode.part .fid { color:#b45309; }",
       ".ah.ah-light .p-q { background:var(--secondary); color:var(--subtle-foreground); }",
       ".ah.ah-light .ok { color:#16a34a; } .ah.ah-light .fail { color:#dc2626; } .ah.ah-light .info { color:#0891b2; }",
       ".ah.ah-light .a-exec { background:rgba(8,145,178,.08); border-color:rgba(8,145,178,.25); color:#0891b2; }",
@@ -379,67 +374,77 @@ window.__ModuleLoader__.load({
       return map;
     }
 
-    // 真实 run 的计划流程图：阶段 → 增量，节点按状态着色，点节点看验收。
-    // 和「新建任务」向导里的计划图共用同一套视觉语言。
-    function renderRunFlow(run, stOf, sel, setSel, live) {
+    // 真实 run 的计划树：需求 → 阶段 → 增量，可逐层展开 / 收起；状态着色，执行时实时反映。
+    function renderRunTree(run, stOf, sel, setSel, collapsed, toggle) {
       var phases = run.phases || [];
       var plan = run.plan || [];
       var groups = phases.length
         ? phases.map(function (p) {
-            return {
-              id: p.id || "P",
-              title: p.title || p.goal || "",
-              status: p.status,
-              items: p.increments || [],
-              empty: "该阶段还没有拆出增量",
-            };
+            return { id: p.id || "P", title: p.title || p.goal || "", status: p.status, items: p.increments || [] };
           })
-        : [{ id: "计划", title: "全部增量", status: run.status, items: plan, empty: "还没有计划" }];
+        : (plan.length ? [{ id: "计划", title: "全部增量", status: run.status, items: plan }] : []);
 
       var flat = [];
       groups.forEach(function (g) { g.items.forEach(function (x) { flat.push(x); }); });
       var has = function (id) { return id && flat.some(function (x) { return x.id === id; }); };
+      var live = run.status === "planning" || run.status === "executing";
       var defaultFocus = live && has(run.current) ? run.current : (flat[0] ? flat[0].id : null);
       var focusId = sel || defaultFocus;
+      var focusItem = null;
+      flat.forEach(function (x) { if (x.id === focusId) focusItem = x; });
+      var totalDone = flat.filter(function (x) { return stOf(x) === "done"; }).length;
 
-      var stLabel = function (st) {
-        return st === "done" ? "通过" : st === "fail" ? "失败" : st === "running" ? "运行中" : st === "partial" ? "部分" : "排队";
+      var stColor = function (st) {
+        return st === "done" ? "var(--ok)" : st === "fail" ? "var(--fail)" : st === "running" ? "var(--info)" : st === "partial" ? "var(--warn)" : "var(--faint)";
       };
-      var stCls = function (st) {
-        return st === "done" ? "done" : st === "fail" ? "fail" : st === "running" ? "run" : st === "partial" ? "part" : "pending";
-      };
+
+      var rows = [];
+      groups.forEach(function (g) {
+        var folded = !!collapsed[g.id];
+        var done = g.items.filter(function (x) { return stOf(x) === "done"; }).length;
+        var pct = g.items.length ? Math.round(done / g.items.length * 100) : 0;
+        rows.push(h("div", { key: "p-" + g.id, className: "trow", onClick: function () { toggle(g.id); } },
+          h("span", { className: "chev" }, folded ? "▸" : "▾"),
+          h("span", { className: "tid" }, g.id),
+          h("span", { className: "ttext" }, g.title,
+            h("div", { className: "tbar" }, h("i", { style: { width: pct + "%" } }))),
+          h("span", { className: "tmeta" },
+            h("span", { className: "mono faint", style: { fontSize: 10.5 } }, done + "/" + g.items.length),
+            runPill(g.status))));
+        if (folded) return;
+        if (!g.items.length) {
+          rows.push(h("div", { key: "e-" + g.id, className: "tincs" },
+            h("div", { className: "mono faint", style: { fontSize: 11.5, padding: "4px 0" } },
+              live ? "planner 正在拆解这个阶段…" : "该阶段还没有拆出增量")));
+          return;
+        }
+        rows.push(h("div", { key: "i-" + g.id, className: "tincs" }, g.items.map(function (x) {
+          var st = stOf(x);
+          return h("div", { key: x.id, className: "trow" + (x.id === focusId ? " sel" : ""), onClick: function () { setSel(sel === x.id ? null : x.id); } },
+            h("span", { className: "tdot", style: { background: stColor(st) } }),
+            h("span", { className: "tid" }, x.id),
+            h("span", { className: "tgoal" }, x.goal || ""),
+            h("span", { className: "tmeta" }, statusPill(st)));
+        })));
+      });
 
       return h("div", { className: "card", style: { marginTop: 10 } },
         h("div", { className: "h", style: { marginBottom: 8 } },
           h("span", { className: "label", style: { margin: 0 } }, "计划与进度"),
-          h("span", { className: "mono faint" }, "点节点看验收")),
-        groups.map(function (g, gi) {
-          var focusItem = null;
-          g.items.forEach(function (x) { if (x.id === focusId) focusItem = x; });
-          return h("div", { key: g.id || gi, style: { marginTop: gi ? 10 : 0, paddingTop: gi ? 10 : 0, borderTop: gi ? "1px solid var(--line)" : "none" } },
-            h("div", { className: "h", style: { gap: 8, marginBottom: 8 } },
-              h("span", { className: "mono", style: { fontWeight: 700, flex: "none", fontSize: 12 } }, g.id),
-              h("span", { style: { flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, g.title),
-              runPill(g.status)),
-            g.items.length
-              ? h("div", { className: "flow" }, g.items.map(function (x) {
-                  var st = stOf(x);
-                  return h("div", {
-                    key: x.id,
-                    className: "fnode " + stCls(st) + (x.id === focusId ? " sel" : ""),
-                    title: x.goal || "",
-                    onClick: function () { setSel(sel === x.id ? null : x.id); },
-                  },
-                    h("span", { className: "fid" }, x.id),
-                    h("span", { className: "fst" }, stLabel(st)));
-                }))
-              : h("div", { className: "mono faint", style: { fontSize: 12 } }, g.empty),
-            focusItem
-              ? h("div", { style: { marginTop: 8, padding: "8px 10px", background: "var(--secondary)", borderRadius: 8 } },
-                  h("div", { style: { fontSize: 12, lineHeight: 1.6, wordBreak: "break-word" } }, focusItem.goal || ""),
-                  h("div", { className: "mono faint", style: { marginTop: 4, fontSize: 11.5, wordBreak: "break-word" } }, "验收：" + (focusItem.verify || "—")))
-              : null);
-        }));
+          h("span", { className: "mono faint" }, "点阶段展开 / 收起")),
+        h("div", { className: "tree" },
+          h("div", { className: "trow root" },
+            h("span", { className: "tid" }, "需求"),
+            h("span", { className: "ttext" }, run.task || "(无任务描述)"),
+            h("span", { className: "tmeta" },
+              h("span", { className: "mono faint", style: { fontSize: 10.5 } }, totalDone + "/" + flat.length),
+              runPill(run.status))),
+          rows),
+        focusItem
+          ? h("div", { style: { marginTop: 8, padding: "8px 10px", background: "var(--secondary)", borderRadius: 8 } },
+              h("div", { style: { fontSize: 12, lineHeight: 1.6, wordBreak: "break-word" } }, focusItem.goal || ""),
+              h("div", { className: "mono faint", style: { marginTop: 4, fontSize: 11.5, wordBreak: "break-word" } }, "验收：" + (focusItem.verify || "—")))
+          : null);
     }
 
     // 从 run 计算每个增量的展示状态：显式状态优先，pending 时用执行轨迹反推。
@@ -523,7 +528,7 @@ window.__ModuleLoader__.load({
         statCard(doneSteps, "步完成", "var(--ok)"),
         statCard(failSteps, "步失败", failSteps ? "var(--fail)" : "var(--muted-foreground)"));
 
-      var flowCard = renderRunFlow(run, stOf, sel, setSel, live);
+      var flowCard = renderRunTree(run, stOf, sel, setSel, opts.collapsed || {}, opts.toggle || function () {});
 
       var stepsCard = h("div", { className: "card", style: { marginTop: 10 } },
         h("div", { className: "h", style: { marginBottom: 6 } },
@@ -657,6 +662,14 @@ window.__ModuleLoader__.load({
       var selRunId = selRunState[0], setSelRunId = selRunState[1];
       var detailStageState = React.useState(null);
       var detailStage = detailStageState[0], setDetailStage = detailStageState[1];
+      var collapsedState = React.useState({});
+      var collapsed = collapsedState[0], setCollapsed = collapsedState[1];
+      function togglePhase(id) {
+        var next = {};
+        Object.keys(collapsed).forEach(function (k) { next[k] = collapsed[k]; });
+        next[id] = !next[id];
+        setCollapsed(next);
+      }
       var selRef = React.useRef(null);
 
       React.useEffect(function () {
@@ -858,6 +871,8 @@ window.__ModuleLoader__.load({
             setSel: setSel,
             stage: detailStage,
             setStage: setDetailStage,
+            collapsed: collapsed,
+            toggle: togglePhase,
           });
         }
         return h("div", { className: cls, style: pad },
@@ -973,7 +988,7 @@ window.__ModuleLoader__.load({
             h("div", { style: { marginTop: 10 } },
               h("button", { className: "btn g", style: { padding: "3px 10px", fontSize: 12 }, onClick: function () { setStage(1); } }, "← 改需求")),
             h("div", { className: "mono faint", style: { marginTop: 10, fontSize: 12 } }, "提交后会按这次需求重新拆解；下面是最近一次运行的计划结构，先看个样子："),
-            renderRunFlow(real, statusOfRun(real), sel, setSel, false),
+            renderRunTree(real, statusOfRun(real), sel, setSel, collapsed, togglePhase),
             h("div", { className: "row", style: { marginTop: 14 } },
               h("button", { className: "btn p", onClick: function () { setStage(3); } }, "查看执行 →")));
         }
@@ -1017,7 +1032,7 @@ window.__ModuleLoader__.load({
 
         var hasRealPlan = realActive && (((real.phases || []).length) || ((real.plan || []).length));
         var progressChart = hasRealPlan
-          ? renderRunFlow(real, statusOfRun(real), sel, setSel, true)
+          ? renderRunTree(real, statusOfRun(real), sel, setSel, collapsed, togglePhase)
           : renderFlowchart(deriveStatus(shown), sel, setSel, "执行进展 · 实时");
 
         var realSteps = real && real.steps ? real.steps : [];

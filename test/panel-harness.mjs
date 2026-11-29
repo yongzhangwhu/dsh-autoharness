@@ -362,6 +362,14 @@ async function main() {
     if (planTab) { planTab.props.onClick(); await settle(); }
     t = textOf(tree);
     check("已完成任务能切到计划流程图", t.indexOf("计划与进度") >= 0 && t.indexOf("P1-A1") >= 0, t.slice(0, 200).replace(/\s+/g, " "));
+    // 阶段可收起 / 展开
+    const findPhaseRow = () => findAll(tree, (n) => typeof n.props.onClick === "function" && String(n.props.className || "").indexOf("trow") >= 0 && textOf(n).indexOf("P1") >= 0 && textOf(n).indexOf("-A") < 0)[0];
+    let phaseRow = findPhaseRow();
+    if (phaseRow) { phaseRow.props.onClick(); await settle(); }
+    check("计划树阶段可收起", textOf(tree).indexOf("P1-A1") < 0, textOf(tree).slice(0, 160).replace(/\s+/g, " "));
+    phaseRow = findPhaseRow();
+    if (phaseRow) { phaseRow.props.onClick(); await settle(); }
+    check("计划树阶段可再展开", textOf(tree).indexOf("P1-A1") >= 0, textOf(tree).slice(0, 160).replace(/\s+/g, " "));
     const execTab = buttonByText("执行");
     if (execTab) { execTab.props.onClick(); await settle(); }
     t = textOf(tree);
