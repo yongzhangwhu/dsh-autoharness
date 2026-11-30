@@ -1,0 +1,25 @@
+{
+  "id": "code-feature",
+  "version": 1,
+  "name": "实现代码功能",
+  "description": "在现有项目中实现一个可验证的功能改动：主命令通过、改动可审计、不引入未声明依赖。",
+  "type": "code",
+  "task": "在 . 下实现功能：完成具体功能改动（请替换为实际描述）。先阅读现有代码与约定，只做必要改动，不引入未声明依赖。",
+  "taskTemplate": "在 {{cwd}} 下实现功能：{{feature}}。先阅读现有代码与约定，只做必要改动，不引入未声明依赖。",
+  "acceptance": [
+    "主命令 npm test 退出码为 0（输出 MAIN_EXIT: 0）",
+    "git diff 中可见本次功能的实现与对应测试，且无无关改动",
+    "未引入未声明依赖，未删除或绕过现有测试"
+  ],
+  "acceptanceTemplate": [
+    "主命令 {{mainCommand}} 退出码为 0（输出 MAIN_EXIT: 0）",
+    "git diff 中可见本次功能的实现与对应测试，且无无关改动",
+    "未引入未声明依赖，未删除或绕过现有测试"
+  ],
+  "vars": {
+    "cwd": ".",
+    "feature": "完成具体功能改动（请替换为实际描述）",
+    "mainCommand": "npm test"
+  },
+  "suggestedMaxCalls": 90
+}

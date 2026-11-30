@@ -1,0 +1,25 @@
+{
+  "id": "code-test-rollup",
+  "taskSetVersion": 1,
+  "type": "code",
+  "title": "为 plan-tree 的 rollup 补状态上卷测试",
+  "task": "为 lib/plan-tree.mjs 的 rollup(node) 新增独立测试 test/rollup.mjs，覆盖五种情况：所有子节点 done → done；所有子节点 fail → fail；done/fail/pending 混合 → partial；无 children 的叶子按其自身 status 返回 done/fail，未设置 status 时为 partial；两层树自底向上调用 rollup 后根节点得到正确聚合值。只新增测试文件，不修改 lib/plan-tree.mjs。",
+  "initialArtifacts": [
+    "lib/plan-tree.mjs",
+    "test/plan-tree.mjs"
+  ],
+  "acceptance": "node test/rollup.mjs 退出码为 0，且 stdout 含 MAIN_EXIT: 0\n测试文件直接 import { rollup } from '../lib/plan-tree.mjs'，五种情况各有独立断言\n两层嵌套用例先对子分支调用 rollup、把结果写回 status，再对根调用 rollup，断言根为 done\ngit diff 中 lib/plan-tree.mjs 零改动，只新增 test/rollup.mjs",
+  "expect": {
+    "status": "done",
+    "artifacts": [
+      "test/rollup.mjs"
+    ],
+    "checks": [
+      "node test/rollup.mjs → exit 0",
+      "五种情况全部断言通过",
+      "lib/plan-tree.mjs 未被修改",
+      "npm test 仍全绿"
+    ]
+  },
+  "maxCalls": 40
+}

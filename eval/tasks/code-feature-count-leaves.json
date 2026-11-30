@@ -1,0 +1,26 @@
+{
+  "id": "code-feature-count-leaves",
+  "taskSetVersion": 1,
+  "type": "code",
+  "title": "新增 countLeaves 纯函数并补测试",
+  "task": "在 lib/plan-tree.mjs 新增具名导出 countLeaves(node)：返回树中的叶子总数，叶子定义与 flattenLeaves 一致（node.leaf 为真，或没有 children）。空节点/null 返回 0；叶子返回 1；分支返回所有子节点 countLeaves 之和。新增 test/count-leaves.mjs 覆盖 null、单叶、两个分支各 2 叶共 4 叶、以及「有 children 但 leaf=true 仍只算自身」四种情况；不得改变 flattenLeaves 与其它现有导出的行为。",
+  "initialArtifacts": [
+    "lib/plan-tree.mjs",
+    "test/plan-tree.mjs"
+  ],
+  "acceptance": "node test/count-leaves.mjs 退出码为 0，且 stdout 含 MAIN_EXIT: 0\n用例断言 countLeaves(null) === 0、单叶 === 1、两分支各 2 叶 === 4、leaf=true 且有 children 的节点 === 1\ncountLeaves 从 lib/plan-tree.mjs 具名导出，且 node -e \"import('./lib/plan-tree.mjs').then(m => console.log(typeof m.countLeaves))\" 输出 function\nnpm test 退出码为 0，现有测试无回归",
+  "expect": {
+    "status": "done",
+    "artifacts": [
+      "lib/plan-tree.mjs",
+      "test/count-leaves.mjs"
+    ],
+    "checks": [
+      "node test/count-leaves.mjs → exit 0",
+      "四种情况断言通过",
+      "countLeaves 可被具名导入",
+      "npm test → exit 0"
+    ]
+  },
+  "maxCalls": 50
+}

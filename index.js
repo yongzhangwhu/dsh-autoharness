@@ -20,12 +20,50 @@ import {
   previewIds,
   budgetPendingSummary,
 } from "./lib/plan-tree.mjs";
+import { instantiate, listTemplates, TemplateError, TEMPLATE_IDS } from "./lib/templates.mjs";
 
 export const name = "dsh-autoharness";
 export const inject = ["tools", "webServer", "agents"];
 
 var STORE_KEY = "__dsh_autoharness_store__";
 var RUNS_FILE = path.join(os.homedir(), ".dsh", "autoharness-runs.json");
+
+// ===================== K2 指标 schema（run.metrics + 终态 JSONL） =====================
+// schemaVersion 与 run 落库版本对齐；行内键序固定，便于 diff 与趋势脚本。
+// 改字段 / 改顺序必须同步升版本并更新 test/metrics.mjs 的期望。
+export var RUN_SCHEMA_VERSION = 2;
+export var METRICS_SCHEMA_VERSION = RUN_SCHEMA_VERSION;
+
+// 固定键序常量：metrics.jsonl 每一行的 Object.keys() 必须严格等于它。
+// 前 11 个（calls…userCorrections）就是 run.metrics 的键，行内其余是 schema / 标识 / 汇总字段。
+export var METRICS_LINE_KEYS = [
+  "schemaVersion",
+  "runId",
+  "template",
+  "templateVersion",
+  "type",
+  "status",
+  "calls",
+  "byRole",
+  "elapsedMs",
+  "activeMs",
+  "leafTotal",
+  "leafDone",
+  "leafFail",
+  "attemptsTotal",
+  "retryRate",
+  "resumes",
+  "userCorrections",
+  "warnings",
+  "at",
+];
+
+// 终态指标落库路径：默认 ~/.dsh/autoharness-metrics.jsonl。
+// AH_METRICS_FILE 只给测试隔离用（与 AH_CONFIG_FILE 同类），生产路径不变。
+export var METRICS_FILE =
+  process.env.AH_METRICS_FILE && process.env.AH_METRICS_FILE.trim()
+    ? process.env.AH_METRICS_FILE.trim()
+    : path.join(os.homedir(), ".dsh", "autoharness-metrics.jsonl");
 
 // 工具调用超时：默认 8 小时，可通过插件 config、用户配置文件或环境变量覆盖。
 // 阶乘：config.toolTimeoutMs > ~/.dsh/autoharness-config.json > AH_TOOL_TIMEOUT_MS > 默认。
@@ -90,6 +128,47 @@ var MAX_CALLS = 90;
 var MAX_DEPTH = 5;
 var PLAN_BUDGET = Math.floor(MAX_CALLS * 0.4);
 var MAX_LEAVES = Math.floor((MAX_CALLS - PLAN_BUDGET) / 2);
+
+// P3：template / vars 的纯本地展开入口。工具 execute 与面板 /start（含 /start v2）共用这一处：
+// - 有 template：复用第 2 项加载器 lib/templates.mjs 的 instantiate（显式参数 > vars 同名字段 >
+//   模板默认值），返回展开后的 task / type / acceptance / cwd；
+// - 没有 template：原样透传调用方参数，保持旧行为。
+// 全程不启动子代理、不写盘、不发网络请求；未知模板抛 TemplateError（消息里列出全部合法 id）。
+// 导出给验收脚本直接调用（见 .autoharness-notes/p3-template-params-verify.cjs）。
+export function resolveTaskParams(params) {
+  var p = params && typeof params === "object" ? params : {};
+  var templateId = typeof p.template === "string" ? p.template.trim() : "";
+  var varsIn = p.vars && typeof p.vars === "object" && !Array.isArray(p.vars) ? p.vars : {};
+
+  if (!templateId) {
+    var acceptanceIn = p.acceptance == null ? "" : p.acceptance;
+    return {
+      task: p.task == null ? "" : String(p.task),
+      type: p.type == null ? "" : String(p.type),
+      acceptance: acceptanceIn,
+      acceptanceText: Array.isArray(acceptanceIn) ? acceptanceIn.join("\n") : String(acceptanceIn),
+      cwd: p.cwd == null ? "" : String(p.cwd),
+      template: null,
+      vars: varsIn,
+    };
+  }
+
+  var inst = instantiate(templateId, varsIn, {
+    task: p.task,
+    type: p.type,
+    acceptance: p.acceptance,
+    cwd: p.cwd,
+  });
+  return {
+    task: inst.task,
+    type: inst.type,
+    acceptance: inst.acceptance,
+    acceptanceText: inst.acceptance.join("\n"),
+    cwd: inst.cwd || "",
+    template: { id: inst.id, version: inst.version, name: inst.name },
+    vars: inst.vars,
+  };
+}
 
 function store() {
   if (!globalThis[STORE_KEY]) {
@@ -327,8 +406,126 @@ function addWarning(state, kind, message, extra) {
   return warning;
 }
 
+// ===================== K2 指标计算 =====================
+// run.metrics 只有下面 11 个键（顺序固定），全部来自确定性字段：
+// usage 计数 / 时间戳 / 叶子状态 / leafAttempts / resume 与人工事件计数。
+// 不引入 LLM 评审，避免「用同一个模型当裁判」。
+function buildRunMetrics(state) {
+  var usage = normalizeUsage(state.usage);
+  var leaves = state.tree ? flattenLeaves(state.tree) : [];
+  var leafTotal = leaves.length;
+  var leafDone = 0;
+  var leafFail = 0;
+  leaves.forEach(function (leaf) {
+    if (leaf.status === "done") leafDone++;
+    else if (leaf.status === "fail") leafFail++;
+  });
+
+  // leafAttempts: { leafId: executor 轮次 }，run 级保存，跨 resume 不丢
+  // （normalizeNode 只重建树节点，不碰 run 上的这份账本）。
+  var attemptsByLeaf =
+    state.leafAttempts && typeof state.leafAttempts === "object" ? state.leafAttempts : {};
+  var totalAttempts = 0;
+  var startedLeaves = 0;
+  Object.keys(attemptsByLeaf).forEach(function (leafId) {
+    var n = Number(attemptsByLeaf[leafId]);
+    if (!Number.isFinite(n) || n <= 0) return;
+    totalAttempts += n;
+    startedLeaves++;
+  });
+
+  // retryRate 的固定口径（与 OPTIMIZATION-ROADMAP §2 一致，只此一处公式）：
+  //   retryRate = (Σ attempts - startedLeaves) / startedLeaves
+  // Σ attempts = 每个叶子「执行 + 修复」的 executor 轮次总和；
+  // startedLeaves = 至少执行过 1 次的叶子数；分母为 0 时取 0。
+  // attemptsTotal 落库为「额外尝试次数（= 修复 step 次数）」= Σ attempts - startedLeaves。
+  var attemptsTotal = Math.max(0, totalAttempts - startedLeaves);
+  var retryRate = startedLeaves > 0 ? (totalAttempts - startedLeaves) / startedLeaves : 0;
+
+  // elapsedMs：累计执行段落（usage.elapsedMs，跨 resume 累加，不含暂停等待）。
+  // activeMs：墙钟时长 - 累计暂停时长（与 roadmap 的 durationMs - pausedMs 同口径）。
+  var elapsedMs = Math.max(0, Number(usage.elapsedMs) || 0);
+  var now = Number(state.finishedAt) || Date.now();
+  var durationMs = Math.max(0, now - (Number(state.createdAt) || now));
+  var pausedMs = Math.max(0, Number(state.pausedMs) || 0);
+  var activeMs = Math.max(0, durationMs - pausedMs);
+
+  return {
+    calls: usage.calls,
+    byRole: Object.assign({}, usage.byRole),
+    elapsedMs: elapsedMs,
+    activeMs: activeMs,
+    leafTotal: leafTotal,
+    leafDone: leafDone,
+    leafFail: leafFail,
+    attemptsTotal: attemptsTotal,
+    retryRate: retryRate,
+    resumes: Math.max(0, Number(state.resumes) || 0),
+    // userCorrections = 人工发起的 resume 次数 + 人工契约修改次数。
+    // 当前没有契约编辑入口，contractEdits 恒为 0（K3 经验库 / 面板契约编辑接入后再累加）。
+    userCorrections: Math.max(
+      0,
+      (Number(state.manualResumes) || 0) + (Number(state.contractEdits) || 0)
+    ),
+  };
+}
+
+// 组装 JSONL 行：严格按 METRICS_LINE_KEYS 的顺序逐键写入（对象键序 = 插入序）。
+function metricsLine(state) {
+  var m = state.metrics && typeof state.metrics === "object" ? state.metrics : {};
+  var out = {};
+  METRICS_LINE_KEYS.forEach(function (key) {
+    if (key === "schemaVersion") out[key] = METRICS_SCHEMA_VERSION;
+    else if (key === "runId") out[key] = state.runId;
+    else if (key === "template") out[key] = state.template ? state.template.id : null;
+    else if (key === "templateVersion") out[key] = state.template ? state.template.version : null;
+    else if (key === "type") out[key] = state.type || null;
+    else if (key === "status") out[key] = state.status || null;
+    else if (key === "warnings") out[key] = (state.warnings || []).length;
+    else if (key === "at") out[key] = new Date().toISOString();
+    else out[key] = m[key] == null ? null : m[key];
+  });
+  return out;
+}
+
+// 追加一行 JSONL（append-only）。目录不存在就先建。
+// 落库失败不改变 run 结果，只记 metrics-write warning。
+function appendMetricsLine(state) {
+  var line = metricsLine(state);
+  fs.mkdirSync(path.dirname(METRICS_FILE), { recursive: true });
+  fs.appendFileSync(METRICS_FILE, JSON.stringify(line) + "\n", "utf8");
+  return line;
+}
+
+// 终态收尾：写 state.metrics，并给这个 run 追加一行 JSONL。
+// metricsLineAt 保证一个 run 只落一行（resume 后再次收尾只更新 state.metrics，
+// 不重复追加，所以 metrics.jsonl 行数 = 到达过终态的 run 数）。
+function settleRunMetrics(state) {
+  state.finishedAt = Date.now();
+  state.metrics = buildRunMetrics(state);
+  if (state.metricsLineAt) return state.metrics;
+  try {
+    appendMetricsLine(state);
+    state.metricsLineAt = Date.now();
+  } catch (e) {
+    addWarning(state, "metrics-write", "指标落库失败（不影响 run 结果）：" + errText(e));
+  }
+  return state.metrics;
+}
+
 function isBudgetError(e) {
   return !!e && (e.code === "AH_BUDGET" || /调用预算耗尽/.test(String(e.message || "")));
+}
+
+// 暂停区间累计：pauseRequestedAt → resume/继续 的等待时长，
+// activeMs = durationMs - pausedMs 用它把「被暂停拖长」的部分扣掉。
+function accumulatePausedMs(run, now) {
+  var at = Number(run && run.pauseRequestedAt);
+  if (!at) return 0;
+  var gap = Math.max(0, (now || Date.now()) - at);
+  run.pausedMs = (Number(run.pausedMs) || 0) + gap;
+  run.pauseRequestedAt = null;
+  return gap;
 }
 
 // 执行期预算耗尽：已 done / 已 fail 的叶子保持原状，其余（pending/running）标 pending，
@@ -514,6 +711,103 @@ function usageByRoleText(usage) {
   return parts.join(" · ");
 }
 
+// ===================== 工具输出 / 面板共用：指标文本（K2） =====================
+// run.metrics 的 11 个键里挑 9 个展示，键名原样保留（calls / byRole /
+// elapsedMs / activeMs / leafDone / leafTotal / retryRate / resumes /
+// userCorrections），与 metrics.jsonl 对齐，脚本可直接 grep 对账。
+// 数值口径：耗时按毫秒原值 + 人类可读后缀，retryRate 保留 3 位小数。
+function fmtDurationMs(ms) {
+  var n = Math.max(0, Number(ms) || 0);
+  if (n < 1000) return n + "ms";
+  var totalSec = Math.round(n / 1000);
+  if (totalSec < 60) return totalSec + "s";
+  var m = Math.floor(totalSec / 60);
+  return m + "m" + (totalSec % 60) + "s";
+}
+
+function fmtRetryRate(rate) {
+  var n = Number(rate);
+  if (!Number.isFinite(n) || n < 0) return "0";
+  return String(Math.round(n * 1000) / 1000);
+}
+
+// 工具输出格式化函数：返回模型的文本。单独导出，测试可直接调用断言
+// （不启动任何子代理、不写盘）。
+export function renderRunOutput(_args, value) {
+  var v = value || {};
+  var lines = [];
+  lines.push("AutoHarness 运行 " + v.runId + " · " + (v.status || "unknown"));
+  if (v.error) lines.push("错误：" + v.error);
+  if (v.stack) lines.push("堆栈：\n" + v.stack);
+  if (v.usage) {
+    var byRole = usageByRoleText(v.usage);
+    lines.push(
+      "调用 " +
+        (v.usage.calls || 0) +
+        " / " +
+        (v.usage.maxRunCalls || "?") +
+        (byRole ? "（" + byRole + "）" : "") +
+        (v.acceptancePassed === false ? " · 整体验收未通过" : "")
+    );
+  }
+  // 指标行：终态 / 暂停 / error 都带 state.metrics；旧 run 没有 metrics 时省略。
+  // 指标名与 run.metrics / metrics.jsonl 逐字一致，便于脚本 grep 对账。
+  if (v.metrics && typeof v.metrics === "object") {
+    var m = v.metrics;
+    var roleParts = [];
+    var mByRole = m.byRole && typeof m.byRole === "object" ? m.byRole : {};
+    Object.keys(mByRole).forEach(function (k) {
+      if (mByRole[k]) roleParts.push(k + " " + mByRole[k]);
+    });
+    var elapsedMs = Math.max(0, Number(m.elapsedMs) || 0);
+    var activeMs = Math.max(0, Number(m.activeMs) || 0);
+    lines.push(
+      "指标：calls " +
+        (Math.max(0, Number(m.calls) || 0)) +
+        " · byRole " +
+        (roleParts.length ? roleParts.join(" / ") : "—") +
+        " · elapsedMs " +
+        elapsedMs +
+        "ms（" +
+        fmtDurationMs(elapsedMs) +
+        "）" +
+        " · activeMs " +
+        activeMs +
+        "ms（" +
+        fmtDurationMs(activeMs) +
+        "）" +
+        " · leafDone " +
+        (Math.max(0, Number(m.leafDone) || 0)) +
+        "/leafTotal " +
+        (Math.max(0, Number(m.leafTotal) || 0)) +
+        " · retryRate " +
+        fmtRetryRate(m.retryRate) +
+        " · resumes " +
+        (Math.max(0, Number(m.resumes) || 0)) +
+        " · userCorrections " +
+        (Math.max(0, Number(m.userCorrections) || 0))
+    );
+  }
+  if (v.warningCount) lines.push("告警：" + v.warningCount + " 条（详见 state.warnings）");
+  if ((v.phases || []).length) {
+    lines.push("阶段：");
+    v.phases.forEach(function (p) {
+      lines.push("  [" + p.id + "] " + p.title + " → " + p.status);
+      (p.increments || []).forEach(function (x) {
+        lines.push("    · " + x.id + " " + x.goal + " → " + x.status);
+      });
+    });
+  } else {
+    (v.plan || []).forEach(function (p) {
+      lines.push("· " + p.id + " " + p.goal);
+    });
+  }
+  (v.steps || []).forEach(function (s) {
+    lines.push("[" + s.agent + "] " + s.label + " → " + s.status + (s.detail ? "：" + s.detail : ""));
+  });
+  return [{ type: "text", text: lines.join("\n") }];
+}
+
 // 面板/列表展示用：把当前叶子的展示 id（面板视图里的 <id>-A1）反查出来。
 function displayCurrentId(run) {
   var current = run && run.current;
@@ -660,6 +954,8 @@ export function apply(ctx, config) {
             leafPercent: leafTotal ? Math.round((leafDone / leafTotal) * 100) : 0,
             durationMs: durationMs,
             usage: usage,
+            // 终态 run 的指标（run.metrics）；运行中为 null，列表页据此决定是否渲染指标行。
+            metrics: x.metrics || null,
             calls: usage ? usage.calls || 0 : 0,
             maxRunCalls: (usage && usage.maxRunCalls) || maxRunCalls,
           };
@@ -727,18 +1023,45 @@ export function apply(ctx, config) {
       req.on("end", function () {
         try {
           var d = JSON.parse(body || "{}");
-          var task = String(d.task || "").trim();
-          if (!task) return json(res, 400, { error: "task 不能为空" });
+          // /start 与 /start v2 共用：template / vars 在这里做纯展开，再走原有注入流程。
+          // 未知模板 / 缺变量返回 400 并列出全部合法模板 id；其它模板加载错误仍按 500。
+          var resolved;
+          try {
+            resolved = resolveTaskParams(d);
+          } catch (e) {
+            if (
+              e instanceof TemplateError &&
+              (e.code === "UNKNOWN_TEMPLATE" || e.code === "MISSING_VARIABLE")
+            ) {
+              return json(res, 400, { error: e.message, validTemplateIds: TEMPLATE_IDS.slice() });
+            }
+            throw e;
+          }
+          var task = String(resolved.task || "").trim();
+          if (!task) return json(res, 400, { error: "task 不能为空（也可以传 template 使用模板默认任务）" });
           var list = registryAgents();
           var agent = currentAgent();
-          if (d.dryRun) return json(res, 200, { ok: true, dryRun: true, agents: list.length, agentId: agent ? agent.id : null });
+          if (d.dryRun) {
+            return json(res, 200, {
+              ok: true,
+              dryRun: true,
+              agents: list.length,
+              agentId: agent ? agent.id : null,
+              task: task,
+              type: resolved.type || null,
+              acceptance: resolved.acceptanceText || null,
+              cwd: resolved.cwd || null,
+              template: resolved.template ? resolved.template.id : null,
+            });
+          }
           if (!agent || typeof agent.followup !== "function") {
             return json(res, 409, { error: "没有活跃会话：请先在对话里发一条消息，再从面板提交", agents: list.length });
           }
           var lines = ["用 AutoHarness 跑这个任务：", task, ""];
-          if (d.type) lines.push("类型：" + d.type);
-          if (d.acceptance) lines.push("验收标准：", String(d.acceptance));
-          if (d.cwd) lines.push("工作目录：" + d.cwd);
+          if (resolved.template) lines.push("模板：" + resolved.template.id + "（v" + resolved.template.version + "）");
+          if (resolved.type) lines.push("类型：" + resolved.type);
+          if (resolved.acceptanceText) lines.push("验收标准：", String(resolved.acceptanceText));
+          if (resolved.cwd) lines.push("工作目录：" + resolved.cwd);
           lines.push("", "请直接调用 autoharness_run 工具执行，不要先追问。");
           agent.followup({
             id: randomUUID(),
@@ -753,12 +1076,14 @@ export function apply(ctx, config) {
       });
     }
     // v1 保留兼容：本进程里可能已被旧实例注册，无法替换
+    // /start 解析 template / vars（startHandler 内纯展开）后进入原有注入流程。
     try {
       webServer.register({ kind: "exact", path: "/autoharness/api/start", handler: startHandler });
     } catch (e) {
       /* 已注册，忽略 */
     }
     // v2：用 ctx.effect 注册，插件卸载时自动注销，热重载后能加载新 handler
+    // /start v2 复用 startHandler 的 template / vars 解析，与 v1、工具保持同一份展开结果。
     if (typeof ctx.effect === "function") {
       ctx.effect(function () {
         return webServer.register({ kind: "exact", path: "/autoharness/api/v2/start", handler: startHandler });
@@ -795,6 +1120,94 @@ export function apply(ctx, config) {
       } catch (e) {
         /* 已注册，忽略 */
       }
+    }
+
+    // 模板目录 / 实例化入口（纯本地，0 次子代理调用）：
+    // - GET 无 template 参数 → 返回 6 个内置模板的裸数组（面板下拉直接用）；
+    // - GET ?template=<id> 或 POST {template, vars?, task?, type?, acceptance?, cwd?}
+    //   → 走与工具 / /start 同一份 instantiate 展开；
+    // - 未知模板 / 缺变量 → 400，body 同时带 validTemplateIds（6 个合法 id）。
+    function templateRouteError(res, e) {
+      if (
+        e instanceof TemplateError &&
+        (e.code === "UNKNOWN_TEMPLATE" || e.code === "MISSING_VARIABLE")
+      ) {
+        var body = {
+          error: e.message,
+          templateId: e.templateId,
+          validTemplateIds: TEMPLATE_IDS.slice(),
+        };
+        if (Array.isArray(e.missingVariables) && e.missingVariables.length) {
+          body.missingVariables = e.missingVariables.slice();
+        }
+        return json(res, 400, body);
+      }
+      return json(res, 500, { error: errText(e) });
+    }
+    function instantiateFromParams(params) {
+      var p = params && typeof params === "object" ? params : {};
+      var id = typeof p.template === "string" ? p.template.trim() : "";
+      if (!id) return null;
+      var vars = p.vars;
+      if (typeof vars === "string") {
+        try {
+          vars = JSON.parse(vars);
+        } catch (e) {
+          return { error: "vars 必须是 JSON 对象或 JSON 字符串" };
+        }
+      }
+      return {
+        instance: instantiate(id, vars, {
+          task: p.task,
+          type: p.type,
+          acceptance: p.acceptance,
+          cwd: p.cwd,
+        }),
+      };
+    }
+    function templatesHandler(req, res) {
+      var method = String(req.method || "GET").toUpperCase();
+      var url = new URL(req.url || "/", "http://dsh.internal");
+      if (method === "GET") {
+        var wanted = (url.searchParams.get("template") || "").trim();
+        if (!wanted) return json(res, 200, listTemplates());
+        var params = {
+          template: wanted,
+          vars: url.searchParams.get("vars") || undefined,
+          task: url.searchParams.get("task") || undefined,
+          type: url.searchParams.get("type") || undefined,
+          acceptance: url.searchParams.get("acceptance") || undefined,
+          cwd: url.searchParams.get("cwd") || undefined,
+        };
+        try {
+          var out = instantiateFromParams(params);
+          if (out && out.error) return json(res, 400, { error: out.error, validTemplateIds: TEMPLATE_IDS.slice() });
+          return json(res, 200, out.instance);
+        } catch (e) {
+          return templateRouteError(res, e);
+        }
+      }
+      if (method === "POST") {
+        readJsonBody(req, function (err, d) {
+          if (err) {
+            return json(res, 400, { error: "invalid JSON body", validTemplateIds: TEMPLATE_IDS.slice() });
+          }
+          var id = d && typeof d.template === "string" ? d.template.trim() : "";
+          if (!id) {
+            return json(res, 400, { error: "template 不能为空", validTemplateIds: TEMPLATE_IDS.slice() });
+          }
+          try {
+            var out = instantiateFromParams(d);
+            if (out && out.error) return json(res, 400, { error: out.error, validTemplateIds: TEMPLATE_IDS.slice() });
+            json(res, 200, out.instance);
+          } catch (e) {
+            templateRouteError(res, e);
+          }
+        });
+        return;
+      }
+      res.writeHead(405, { Allow: "GET, POST" });
+      res.end();
     }
     function pauseHandler(req, res) {
       if (req.method !== "POST") {
@@ -849,6 +1262,8 @@ export function apply(ctx, config) {
             error: "没有活跃会话：请先在对话里发一条消息，再从面板继续",
           });
         }
+        // 暂停期间不计入 activeMs：resume 时把 pauseRequestedAt → now 这段累计起来。
+        if (run.status === "paused" || run.pauseRequested) accumulatePausedMs(run);
         run.pauseRequested = false;
         run.pauseRequestedAt = null;
         run.resumeRequestedAt = Date.now();
@@ -871,6 +1286,7 @@ export function apply(ctx, config) {
         json(res, 200, { submitted: true, runId: runId, agentId: agent.id });
       });
     }
+    registerEffectRoute("/autoharness/api/templates", templatesHandler);
     registerEffectRoute("/autoharness/api/pause", pauseHandler);
     registerEffectRoute("/autoharness/api/resume", resumeHandler);
   }
@@ -878,7 +1294,7 @@ export function apply(ctx, config) {
   ctx.tools.register({
     name: "autoharness_run",
     description:
-      "用 AutoHarness 真实执行一个任务：planner 递归拆解到每个叶子都能独立执行 + 验证，executor 逐个实现，verifier 独立验证。返回 runId、计划树与每步结果。适合需要多轮迭代、需要验证的复杂任务。",
+      "用 AutoHarness 真实执行一个任务：planner 递归拆解到每个叶子都能独立执行 + 验证，executor 逐个实现，verifier 独立验证。返回 runId、计划树与每步结果。适合需要多轮迭代、需要验证的复杂任务。可用 template（内置任务模板 id：code-feature / code-test / docs / data-report / research-brief / design-review）+ vars 复用任务与验收的形状；显式 task / type / acceptance / cwd 覆盖模板默认值。",
     parameters: {
       type: "object",
       properties: {
@@ -887,9 +1303,22 @@ export function apply(ctx, config) {
         acceptance: { type: "string", description: "验收标准，一行一条（可选）" },
         cwd: { type: "string", description: "子代理的工作目录（绝对路径，可选；不填则用当前会话目录）" },
         resume: { type: "string", description: "续跑：已有 runId。会跳过已完成的阶段/增量，从未完成处继续（可选）" },
+        template: {
+          type: "string",
+          description:
+            "任务模板 id（可选）：" +
+            TEMPLATE_IDS.join(" / ") +
+            "。与 vars 一起做纯本地展开，展开结果进入原有执行流程。",
+        },
+        vars: {
+          type: "object",
+          description:
+            "模板变量（可选）：做 {{name}} 文本替换；同名字段（task / type / acceptance / cwd）也覆盖模板默认值。",
+          additionalProperties: true,
+        },
       },
       required: [],
-      anyOf: [{ required: ["task"] }, { required: ["resume"] }],
+      anyOf: [{ required: ["task"] }, { required: ["resume"] }, { required: ["template"] }],
     },
     timeoutMs: toolTimeoutMs,
     output: {
@@ -903,52 +1332,24 @@ export function apply(ctx, config) {
           steps: { type: "array", items: { type: "object" } },
           warningCount: { type: "number" },
           usage: { type: "object" },
+          metrics: { type: "object" },
           acceptancePassed: { type: "boolean" },
           error: { type: "string" },
           stack: { type: "string" },
         },
         required: ["runId"],
       },
-      render: function (_args, value) {
-        var v = value || {};
-        var lines = [];
-        lines.push("AutoHarness 运行 " + v.runId + " · " + (v.status || "unknown"));
-        if (v.error) lines.push("错误：" + v.error);
-        if (v.stack) lines.push("堆栈：\n" + v.stack);
-        if (v.usage) {
-          var byRole = usageByRoleText(v.usage);
-          lines.push(
-            "调用 " +
-              (v.usage.calls || 0) +
-              " / " +
-              (v.usage.maxRunCalls || "?") +
-              (byRole ? "（" + byRole + "）" : "") +
-              (v.acceptancePassed === false ? " · 整体验收未通过" : "")
-          );
-        }
-        if (v.warningCount) lines.push("告警：" + v.warningCount + " 条（详见 state.warnings）");
-        if ((v.phases || []).length) {
-          lines.push("阶段：");
-          v.phases.forEach(function (p) {
-            lines.push("  [" + p.id + "] " + p.title + " → " + p.status);
-            (p.increments || []).forEach(function (x) {
-              lines.push("    · " + x.id + " " + x.goal + " → " + x.status);
-            });
-          });
-        } else {
-          (v.plan || []).forEach(function (p) {
-            lines.push("· " + p.id + " " + p.goal);
-          });
-        }
-        (v.steps || []).forEach(function (s) {
-          lines.push("[" + s.agent + "] " + s.label + " → " + s.status + (s.detail ? "：" + s.detail : ""));
-        });
-        return [{ type: "text", text: lines.join("\n") }];
-      },
+      // P7 工具输出格式化：renderRunOutput 展示 calls / byRole / elapsedMs /
+      // activeMs / leafDone / leafTotal / retryRate / resumes / userCorrections，
+      // 与面板指标行、run.metrics / metrics.jsonl 同口径。
+      render: renderRunOutput,
     },
     async execute(args, exec) {
       var s = store();
       var resumeId = typeof args.resume === "string" && args.resume.trim() ? args.resume.trim() : null;
+      // P3：新 run 先把 template / vars 纯展开成 task / type / acceptance / cwd，再进入原有执行流程；
+      // 未知模板抛 TemplateError（消息内含全部合法 id）。resume 沿用已存的任务，不重复展开。
+      var resolved = resumeId ? null : resolveTaskParams(args);
       var state;
       if (resumeId) {
         state = s.runs.get(resumeId);
@@ -966,6 +1367,8 @@ export function apply(ctx, config) {
             lease: { owner: state.lease.owner, expiresAt: state.lease.expiresAt },
           };
         }
+        // 暂停期间不计入 activeMs（HTTP resume 已累计过一次；这里兜住工具直接 resume 的情况）。
+        if (state.pauseRequestedAt) accumulatePausedMs(state);
         state.status = "executing";
         state.phase = "executing";
         state.error = null;
@@ -976,6 +1379,14 @@ export function apply(ctx, config) {
         state.phases = state.phases || [];
         state.plan = state.plan || [];
         state.warnings = state.warnings || [];
+        // 指标账本跨 resume 保留：resume 次数、人工修正、暂停时长、每叶子尝试次数。
+        state.resumes = Number(state.resumes) || 0;
+        state.manualResumes = Number(state.manualResumes) || 0;
+        state.contractEdits = Number(state.contractEdits) || 0;
+        state.pausedMs = Number(state.pausedMs) || 0;
+        state.finishedAt = null;
+        state.leafAttempts =
+          state.leafAttempts && typeof state.leafAttempts === "object" ? state.leafAttempts : {};
         // 成本账本跨 resume 累计，不重置。
         state.usage = normalizeUsage(state.usage);
         state.usage.maxRunCalls = maxRunCalls;
@@ -994,9 +1405,9 @@ export function apply(ctx, config) {
       } else {
         state = {
           runId: "run-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 5),
-          task: args.task,
-          type: args.type || "code",
-          acceptance: args.acceptance || "",
+          task: resolved.task,
+          type: resolved.type || "code",
+          acceptance: resolved.acceptanceText || "",
           status: "planning",
           phase: "planning",
           plan: [],
@@ -1016,8 +1427,16 @@ export function apply(ctx, config) {
             maxRunCalls: maxRunCalls,
           },
           autoResume: { rounds: 0, maxRounds: autoResumeMaxRounds, totalRounds: 0 },
+          // K2 指标账本（终态时由 settleRunMetrics 汇总成 run.metrics）。
+          resumes: 0,
+          manualResumes: 0,
+          contractEdits: 0,
+          pausedMs: 0,
+          leafAttempts: {},
           createdAt: Date.now(),
         };
+        // 模板元数据随 run 落库，便于按「模板 + 版本」聚合（与展开后的 task/acceptance 分开存）。
+        if (resolved.template) state.template = { id: resolved.template.id, version: resolved.template.version };
         s.runs.set(state.runId, state);
         s.lastRunId = state.runId;
       }
@@ -1048,6 +1467,11 @@ export function apply(ctx, config) {
         };
       }
       var usageSegmentStart = Date.now();
+      // 只有真正拿到执行租约的 resume 才计数：并发被 409 挡下的那次不算人工修正。
+      if (resumeId) {
+        state.resumes = (Number(state.resumes) || 0) + 1;
+        state.manualResumes = (Number(state.manualResumes) || 0) + 1;
+      }
       var usageClosed = false;
       function closeUsage() {
         if (usageClosed) return;
@@ -1332,6 +1756,10 @@ export function apply(ctx, config) {
                 ? "你是 AutoHarness 的 executor。完成这个叶子节点：" + leaf.id + " —— " + leaf.goal + "。验收：" + leaf.verify + "。完成后用一句话说明你做了什么。"
                 : "你是 AutoHarness 的 executor。这个叶子节点上次验证失败，诊断建议：" + feedback + "。请修复叶子节点 " + leaf.id + "（" + leaf.goal + "），验收：" + leaf.verify + "。完成后说明你改了什么。";
             var eRes = await spawn("executor", ePrompt);
+            // K2：executor 真正启动成功才记一轮尝试（预算在 spawn 前耗尽时不虚增 attempts）。
+            // 兜底：旧 run（热重载前创建）可能没有 leafAttempts 账本。
+            if (!state.leafAttempts || typeof state.leafAttempts !== "object") state.leafAttempts = {};
+            state.leafAttempts[leaf.id] = (Number(state.leafAttempts[leaf.id]) || 0) + 1;
             state.steps.push({ agent: "executor", label: (attempts === 1 ? "执行 " : "修复 ") + leaf.id, status: "done", detail: truncate(extractText(eRes && eRes.output), 140) });
 
             var vs = VERIFY_STRATEGY[state.type] || VERIFY_STRATEGY.code;
@@ -1628,6 +2056,10 @@ export function apply(ctx, config) {
           acceptanceResult.passed !== false &&
           !budgetExhausted;
         state.status = fullyDone ? "done" : "partial";
+        // 结算本段耗时后再算指标，保证 elapsedMs 与 usage.elapsedMs 一致；
+        // 终态 run 追加一行到 ~/.dsh/autoharness-metrics.jsonl（每个 run 一行）。
+        closeUsage();
+        settleRunMetrics(state);
         saveRuns();
         return {
           runId: state.runId,
@@ -1637,6 +2069,7 @@ export function apply(ctx, config) {
           steps: state.steps,
           warningCount: (state.warnings || []).length,
           usage: state.usage,
+          metrics: state.metrics,
           acceptancePassed: acceptanceResult.passed,
           autoResume: state.autoResume,
           contractGap: state.contractGap || null,
@@ -1659,6 +2092,9 @@ export function apply(ctx, config) {
             detail: "暂停请求已在叶子边界生效：未完成的叶子保持 pending，继续时从中断处执行",
           });
           syncPlanState(state);
+          // 暂停不是终态：只更新 state.metrics 的实时值，不追加 JSONL 行。
+          closeUsage();
+          state.metrics = buildRunMetrics(state);
           saveRuns();
           return {
             runId: state.runId,
@@ -1667,13 +2103,23 @@ export function apply(ctx, config) {
             plan: state.plan,
             steps: state.steps,
             warningCount: (state.warnings || []).length,
+            metrics: state.metrics,
           };
         }
         state.status = "error";
         state.error = errText(e);
         state.stack = String((e && e.stack) || "").split("\n").slice(0, 8).join("\n");
+        // error 也是终态：落一行指标（否则成功率统计只会留下成功 / partial 的 run）。
+        closeUsage();
+        settleRunMetrics(state);
         saveRuns();
-        return { runId: state.runId, status: "error", error: state.error, stack: state.stack };
+        return {
+          runId: state.runId,
+          status: "error",
+          error: state.error,
+          stack: state.stack,
+          metrics: state.metrics,
+        };
       } finally {
         // 无论正常结束、暂停还是异常：结算本段耗时、释放租约（幂等），再落盘一次。
         closeUsage();

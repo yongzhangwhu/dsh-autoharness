@@ -95,7 +95,7 @@ function post(routePath, payload) {
 const list = JSON.parse((await call("/autoharness/api/v1/runs", "/autoharness/api/v1/runs")).body);
 const afterRuns = JSON.parse(fs.readFileSync(copyFile, "utf8"));
 
-check("注册了 8 条 web 路由", routes.size === 8, [...routes.keys()].join(", "));
+check("注册了 9 条 web 路由", routes.size === 9, [...routes.keys()].join(", "));
 check("autoharness_run 默认超时 8 小时", tools.some((t) => t.name === "autoharness_run" && t.timeoutMs === 28800000), String((tools.find((t) => t.name === "autoharness_run") || {}).timeoutMs));
 check("超时可被 config 覆盖", mod.resolveToolTimeoutMs({ toolTimeoutMs: 7200000 }, {}) === 7200000);
 check("超时可被环境变量覆盖", mod.resolveToolTimeoutMs({}, { AH_TOOL_TIMEOUT_MS: "3600000", AH_CONFIG_FILE: path.join(tempHome, "none.json") }) === 3600000);
@@ -104,6 +104,45 @@ check("注册了 v2 runs 路由", routes.has("/autoharness/api/v2/runs"));
 const listV2 = JSON.parse((await call("/autoharness/api/v2/runs", "/autoharness/api/v2/runs")).body);
 check("v2 runs 与 v1 数据一致", JSON.stringify(listV2.runs) === JSON.stringify(list.runs));
 check("注册了 autoharness_run 工具", tools.some((t) => t.name === "autoharness_run"));
+
+// ---------- 模板目录 / 实例化 ----------
+const TEMPLATE_IDS = ["code-feature", "code-test", "docs", "data-report", "research-brief", "design-review"];
+check("注册了 templates 路由", routes.has("/autoharness/api/templates"));
+const tplList = (await call("/autoharness/api/templates", "/autoharness/api/templates"));
+const tplListBody = JSON.parse(tplList.body);
+check("GET /templates 返回 6 个内置模板",
+  tplList.status === 200 && Array.isArray(tplListBody) && tplListBody.length === 6,
+  "status=" + tplList.status + " len=" + (Array.isArray(tplListBody) ? tplListBody.length : "非数组"));
+check("模板每项含 id/name/description/task/type/acceptance",
+  tplListBody.every((t) =>
+    typeof t.id === "string" && t.id &&
+    typeof t.name === "string" && t.name &&
+    typeof t.description === "string" && t.description &&
+    typeof t.task === "string" && t.task &&
+    typeof t.type === "string" && t.type &&
+    Array.isArray(t.acceptance) && t.acceptance.length > 0
+  ),
+  tplListBody.map((t) => t.id).join(", "));
+check("模板 id 集合与内置顺序一致",
+  JSON.stringify(tplListBody.map((t) => t.id)) === JSON.stringify(TEMPLATE_IDS));
+const tplUnknownPost = await post("/autoharness/api/templates", { template: "does-not-exist" });
+check("POST /templates 未知模板返回 400 并列出 6 个合法 id",
+  tplUnknownPost.status === 400 && TEMPLATE_IDS.every((id) => tplUnknownPost.body.includes(id)),
+  tplUnknownPost.body);
+const tplUnknownGet = await call("/autoharness/api/templates", "/autoharness/api/templates?template=does-not-exist");
+check("GET /templates?template=未知 返回 400 并列出 6 个合法 id",
+  tplUnknownGet.status === 400 && TEMPLATE_IDS.every((id) => tplUnknownGet.body.includes(id)),
+  tplUnknownGet.body);
+const tplKnown = await post("/autoharness/api/templates", { template: "docs" });
+const tplKnownBody = JSON.parse(tplKnown.body);
+check("POST /templates 已知模板返回展开后的实例",
+  tplKnown.status === 200 && tplKnownBody.id === "docs" && tplKnownBody.task === tplListBody.find((t) => t.id === "docs").task,
+  tplKnown.body.slice(0, 120));
+const startUnknown = await post("/autoharness/api/start", { template: "does-not-exist" });
+check("/start 未知模板返回 400 并列出 6 个合法 id",
+  startUnknown.status === 400 && TEMPLATE_IDS.every((id) => startUnknown.body.includes(id)),
+  startUnknown.body);
+
 const startEmpty = await post("/autoharness/api/start", { task: "" });
 check("start 拒绝空任务", startEmpty.status === 400, startEmpty.body);
 const startNoAgent = await post("/autoharness/api/start", { task: "跑一下" });

@@ -1,0 +1,27 @@
+{
+  "id": "code-test",
+  "version": 1,
+  "name": "为现有代码补测试",
+  "description": "只为现有代码新增测试，不改实现；用例数达标且测试全绿。",
+  "type": "code",
+  "task": "在 . 下为目标模块（请替换）补测试：覆盖正常路径、边界条件与错误分支；只新增测试文件，不改实现。",
+  "taskTemplate": "在 {{cwd}} 下为{{target}}补测试：覆盖{{cases}}；只新增测试文件，不改实现。",
+  "acceptance": [
+    "npm test 退出码为 0，且新增用例数 ≥ 3",
+    "git diff 中只出现测试文件（实现文件 0 改动）",
+    "新增用例覆盖验收里列出的每个行为"
+  ],
+  "acceptanceTemplate": [
+    "{{testCommand}} 退出码为 0，且新增用例数 ≥ {{minCases}}",
+    "git diff 中只出现测试文件（实现文件 0 改动）",
+    "新增用例覆盖验收里列出的每个行为"
+  ],
+  "vars": {
+    "cwd": ".",
+    "target": "目标模块（请替换）",
+    "cases": "正常路径、边界条件与错误分支",
+    "testCommand": "npm test",
+    "minCases": 3
+  },
+  "suggestedMaxCalls": 60
+}

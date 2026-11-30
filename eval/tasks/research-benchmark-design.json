@@ -1,0 +1,27 @@
+{
+  "id": "research-benchmark-design",
+  "taskSetVersion": 1,
+  "type": "research",
+  "title": "调研 agent 评测集的设计与回放门禁",
+  "task": "调研编码 agent / 通用 agent 评测集的公开设计（如 SWE-bench 一类真实工作），聚焦四点：任务固定初始产物、验收可执行且客观、回放模式可复现、避免让同一个模型当裁判。产出 eval/sandbox/research-bench/brief.md 与 eval/sandbox/research-bench/sources.json：brief.md 先给「本项目 eval/tasks 应含字段」对照表（字段、作用、是否必填），再逐条给依据；sources.json 至少 3 条来源，每条含 url/title/date/publisher/verified，引用具体 benchmark 时必须给出其论文或官方页面链接，不得编造标题、作者或年份。",
+  "initialArtifacts": [
+    "docs/OPTIMIZATION-ROADMAP.md",
+    "docs/audit/external-refs.md",
+    "eval/tasks/code-bugfix-truncate.json"
+  ],
+  "acceptance": "eval/sandbox/research-bench/brief.md 含一张字段对照表，至少列出 id/type/task/acceptance/expect/maxCalls 六行并标注是否必填\nbrief.md 的每个设计结论都带 [S#] 标注，编号可在 sources.json 中找到\nsources.json 至少 3 条来源，含非空 url/title/date/publisher/verified，且至少 1 条是 benchmark 论文或官方页面\nbrief.md 明确说明回放评测不替代真实模型 smoke，并写出其局限",
+  "expect": {
+    "status": "done",
+    "artifacts": [
+      "eval/sandbox/research-bench/brief.md",
+      "eval/sandbox/research-bench/sources.json"
+    ],
+    "checks": [
+      "字段对照表 ≥ 6 行",
+      "结论与来源编号一一对应",
+      "来源 ≥ 3 且含 benchmark 官方/论文来源",
+      "回放评测局限被写明"
+    ]
+  },
+  "maxCalls": 65
+}

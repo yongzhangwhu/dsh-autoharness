@@ -1,0 +1,27 @@
+{
+  "id": "research-lease-resume",
+  "taskSetVersion": 1,
+  "type": "research",
+  "title": "调研崩溃恢复中的租约与幂等续跑",
+  "task": "调研工作流 / 任务执行引擎如何在进程崩溃或并发请求下安全恢复，产出 eval/sandbox/research-lease/brief.md 与 eval/sandbox/research-lease/sources.json。重点覆盖：lease（租约）与过期接管、心跳 / 存活检测、幂等重试、事件历史或状态快照；对照本项目 run store 的 lease 字段、markInterrupted() 与 resume 的现状，给出 3 条可落地建议及各自风险。sources.json 至少 3 条来源（至少 2 条官方文档，含 Temporal 官方文档；另可含分布式系统论文），每条含 url/title/date/publisher/verified，正文论断用 [S#] 标注。不得编造来源。",
+  "initialArtifacts": [
+    "index.js",
+    "docs/ARCHITECTURE.md",
+    "docs/audit/external-refs.md"
+  ],
+  "acceptance": "eval/sandbox/research-lease/brief.md 含「机制对比」「对照本项目」「建议与风险」三节\nsources.json 至少 3 条来源，至少 2 条来自官方文档（url 域名可核对），每条含非空 url/title/date/publisher/verified\nbrief.md 的每条建议都能对应到至少一个 [S#] 来源或本项目代码位置\nbrief.md 明确写出「租约过期后仍可能双跑」这类残余风险，未把方案描述成零风险",
+  "expect": {
+    "status": "done",
+    "artifacts": [
+      "eval/sandbox/research-lease/brief.md",
+      "eval/sandbox/research-lease/sources.json"
+    ],
+    "checks": [
+      "三节结构齐全",
+      "来源数与官方文档数达标",
+      "建议有来源或代码依据",
+      "残余风险被明确承认"
+    ]
+  },
+  "maxCalls": 60
+}

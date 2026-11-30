@@ -1,0 +1,25 @@
+{
+  "id": "data-validate-demo-runs",
+  "taskSetVersion": 1,
+  "type": "data",
+  "title": "校验 demo-runs fixture 结构并出报告",
+  "task": "为 test/fixtures/demo-runs.json 写一个校验脚本 eval/sandbox/data-demo-runs/check.mjs，并生成 eval/sandbox/data-demo-runs/report.json：顶层必须是数组且恰好 3 个 run；每个 run 必有非空 runId/task/type/status、数字 createdAt/updatedAt、数组 plan/phases/steps；runId 全局唯一；status 只能是 executing/done/error；每个 run 内 plan[].id 唯一、每个 phases[].increments[].id 在 plan[] 中能找到；报告输出 totalRuns、byType、byStatus、totalPlan、totalPhases、totalSteps。任何一条不满足时脚本以非 0 退出。",
+  "initialArtifacts": [
+    "test/fixtures/demo-runs.json"
+  ],
+  "acceptance": "node eval/sandbox/data-demo-runs/check.mjs 退出码为 0，且打印 report.json 的绝对路径\nreport.json 中 totalRuns=3、totalPlan=10、totalPhases=2、totalSteps=18\nreport.json 的 byType 为 {code:1,doc:1,research:1}，byStatus 为 {executing:1,done:1,error:1}\ngit diff 中 test/fixtures/demo-runs.json 零改动，新增文件只落在 eval/sandbox/data-demo-runs/ 下",
+  "expect": {
+    "status": "done",
+    "artifacts": [
+      "eval/sandbox/data-demo-runs/check.mjs",
+      "eval/sandbox/data-demo-runs/report.json"
+    ],
+    "checks": [
+      "校验脚本退出码 0",
+      "报告计数与 fixture 实际一致（3 / 10 / 2 / 18）",
+      "byType 与 byStatus 聚合正确",
+      "fixture 未被修改"
+    ]
+  },
+  "maxCalls": 50
+}

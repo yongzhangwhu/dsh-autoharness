@@ -1,0 +1,27 @@
+{
+  "id": "docs",
+  "version": 1,
+  "name": "编写或更新文档",
+  "description": "按提纲写出结构完整、无占位符的文档，并与提纲逐条对应。",
+  "type": "doc",
+  "task": "在 . 下编写或更新文档《文档标题（请替换）》，按提纲展开：背景、方案、用法、限制。事实需可查，不写 TODO 或占位符。",
+  "taskTemplate": "在 {{cwd}} 下编写或更新文档《{{title}}》，按提纲展开：{{outline}}。事实需可查，不写 TODO 或占位符。",
+  "acceptance": [
+    "文档已写入 docs/README.md，可正常打开且编码无误",
+    "提纲中的 4 个章节逐条对应，无缺节、无空节",
+    "全文无 TODO/TBD/占位符；示例命令可执行或明确标注为伪代码"
+  ],
+  "acceptanceTemplate": [
+    "文档已写入 {{outputPath}}，可正常打开且编码无误",
+    "提纲中的 {{sectionCount}} 个章节逐条对应，无缺节、无空节",
+    "全文无 TODO/TBD/占位符；示例命令可执行或明确标注为伪代码"
+  ],
+  "vars": {
+    "cwd": ".",
+    "title": "文档标题（请替换）",
+    "outline": "背景、方案、用法、限制",
+    "outputPath": "docs/README.md",
+    "sectionCount": 4
+  },
+  "suggestedMaxCalls": 40
+}

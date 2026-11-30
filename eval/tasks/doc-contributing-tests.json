@@ -1,0 +1,25 @@
+{
+  "id": "doc-contributing-tests",
+  "taskSetVersion": 1,
+  "type": "doc",
+  "title": "更新 CONTRIBUTING 的测试章节",
+  "task": "更新 CONTRIBUTING.md 的 Tests 章节：按 package.json 的 scripts.test 如实列出其中全部 harness（以验收时的 package.json 为准，逐个文件名列出），说明 npm test 会串行执行它们；写明新增测试必须追加到 package.json 的 scripts.test，否则不会被 CI 执行；保留原有「不要提交真实 run 数据」的约束。只改文档，不改 package.json。",
+  "initialArtifacts": [
+    "CONTRIBUTING.md",
+    "package.json"
+  ],
+  "acceptance": "验收脚本先从 package.json 的 scripts.test 中解析出全部 test/*.mjs 文件名，再断言每个文件名都出现在 CONTRIBUTING.md 的 Tests 章节\n章节写明新增测试必须加入 package.json 的 scripts.test，否则不会被执行\n原有「不提交真实 ~/.dsh/autoharness-runs.json / 用虚构 fixtures」约束仍在\ngit diff 只有 CONTRIBUTING.md，package.json 零改动",
+  "expect": {
+    "status": "done",
+    "artifacts": [
+      "CONTRIBUTING.md"
+    ],
+    "checks": [
+      "scripts.test 中的每个 harness 文件名都出现在文档里",
+      "scripts.test 的注册要求已写明",
+      "安全约束未被删除",
+      "git diff --name-only 只列出 CONTRIBUTING.md"
+    ]
+  },
+  "maxCalls": 35
+}

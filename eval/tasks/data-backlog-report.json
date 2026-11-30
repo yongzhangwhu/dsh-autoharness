@@ -1,0 +1,25 @@
+{
+  "id": "data-backlog-report",
+  "taskSetVersion": 1,
+  "type": "data",
+  "title": "校验优化 backlog 并汇总优先级",
+  "task": "为 docs/OPTIMIZATION-BACKLOG.json 写校验与汇总脚本 eval/sandbox/data-backlog/check.mjs，生成 eval/sandbox/data-backlog/report.json：文件必须是数组；每条必须有非空字符串 id/area/gap/proposal/impact/priority/evidence；id 全局唯一；priority ∈ {P0,P1,P2}；报告输出 total、byPriority 与 byArea（area → 条数）。校验失败时非 0 退出并列出第一条坏数据。",
+  "initialArtifacts": [
+    "docs/OPTIMIZATION-BACKLOG.json"
+  ],
+  "acceptance": "node eval/sandbox/data-backlog/check.mjs 退出码为 0\nreport.json 中 total=49，byPriority 为 {P0:4,P1:30,P2:15}\nreport.json 的 byArea 各值之和等于 49，且不含空 area\ndocs/OPTIMIZATION-BACKLOG.json 零改动",
+  "expect": {
+    "status": "done",
+    "artifacts": [
+      "eval/sandbox/data-backlog/check.mjs",
+      "eval/sandbox/data-backlog/report.json"
+    ],
+    "checks": [
+      "校验脚本退出码 0",
+      "total 与 byPriority 精确匹配",
+      "byArea 求和为 49",
+      "原 JSON 未被改写"
+    ]
+  },
+  "maxCalls": 45
+}

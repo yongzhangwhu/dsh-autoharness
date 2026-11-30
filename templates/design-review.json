@@ -1,0 +1,26 @@
+{
+  "id": "design-review",
+  "version": 1,
+  "name": "设计评审",
+  "description": "按检查清单评审界面设计：逐项给出证据，关键元素不重叠、不溢出、对比度达标。",
+  "type": "design",
+  "task": "在 . 下评审目标界面（请替换）的设计：对照布局、层级、对比度、可点击区域逐项检查，给出证据与修改建议。",
+  "taskTemplate": "在 {{cwd}} 下评审{{surface}}的设计：对照{{checklist}}逐项检查，给出证据与修改建议。",
+  "acceptance": [
+    "检查清单每一项都有 PASS/FAIL 与截图或量测证据",
+    "关键元素无重叠、无截断、无横向溢出，正文对比度 ≥ 4.5:1",
+    "FAIL 项给出可执行的修改建议与复测方式"
+  ],
+  "acceptanceTemplate": [
+    "检查清单每一项都有 PASS/FAIL 与截图或量测证据",
+    "关键元素无重叠、无截断、无横向溢出，正文对比度 ≥ {{minContrast}}:1",
+    "FAIL 项给出可执行的修改建议与复测方式"
+  ],
+  "vars": {
+    "cwd": ".",
+    "surface": "目标界面（请替换）",
+    "checklist": "布局、层级、对比度、可点击区域",
+    "minContrast": 4.5
+  },
+  "suggestedMaxCalls": 60
+}

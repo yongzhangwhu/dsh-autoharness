@@ -1,0 +1,26 @@
+{
+  "id": "doc-architecture-routes",
+  "taskSetVersion": 1,
+  "type": "doc",
+  "title": "补齐 ARCHITECTURE 的 HTTP 路由与向导说明",
+  "task": "更新 docs/ARCHITECTURE.md 使其与当前实现一致：① 在 HTTP routes 表中补上 POST /autoharness/api/start、POST /autoharness/api/v2/start、GET /autoharness/api/v2/runs 三行，并说明 start 只向当前会话注入消息、由会话 agent 调用工具，v2 路由通过 ctx.effect 注册因而热重载可替换；② 修正 “The New task wizard … is a UI preview with mock data” 一段——面板向导实际会 POST /autoharness/api/v2/start；③ 修正客户端轮询说明——列表先请求 /autoharness/api/v2/runs，失败再回退 /v1/runs。只改文档，不改代码。",
+  "initialArtifacts": [
+    "docs/ARCHITECTURE.md",
+    "index.js",
+    "client.js"
+  ],
+  "acceptance": "docs/ARCHITECTURE.md 的路由表同时出现 /autoharness/api/start、/autoharness/api/v2/start、/autoharness/api/v2/runs 三个路径\n文档明确写出 v2 路由用 ctx.effect 注册，且面板向导会 POST /autoharness/api/v2/start（不再称向导是 mock 数据）\n轮询段落写明先 /v2/runs、失败回退 /v1/runs\ngit diff 只有 docs/ARCHITECTURE.md，index.js 与 client.js 零改动",
+  "expect": {
+    "status": "done",
+    "artifacts": [
+      "docs/ARCHITECTURE.md"
+    ],
+    "checks": [
+      "三个路由路径均出现在文档中",
+      "向导段落与面板实际 POST /autoharness/api/v2/start 的行为一致",
+      "轮询段落与客户端先请求 /v2/runs、失败回退 /v1/runs 的实际顺序一致",
+      "git diff --name-only 只列出 docs/ARCHITECTURE.md"
+    ]
+  },
+  "maxCalls": 35
+}

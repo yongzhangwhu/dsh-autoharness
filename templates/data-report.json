@@ -1,0 +1,27 @@
+{
+  "id": "data-report",
+  "version": 1,
+  "name": "数据分析报告",
+  "description": "从给定数据生成可解析的报告：字段对齐、数值可复核、缺失与异常有说明。",
+  "type": "data",
+  "task": "在 . 下分析输入数据集（请替换），产出 report.json：写明口径、关键指标与异常值。",
+  "taskTemplate": "在 {{cwd}} 下分析{{dataset}}，产出 {{outputPath}}：写明口径、关键指标与异常值。",
+  "acceptance": [
+    "report.json 可被 JSON.parse 解析，字段集与要求一致",
+    "关键数值在合理范围内（按业务量纲人工复核），且与源数据抽查一致",
+    "缺失值与异常值有明确说明，未静默丢弃数据"
+  ],
+  "acceptanceTemplate": [
+    "{{outputPath}} 可被 {{parser}} 解析，字段集与要求一致",
+    "关键数值在合理范围内（{{valueRange}}），且与源数据抽查一致",
+    "缺失值与异常值有明确说明，未静默丢弃数据"
+  ],
+  "vars": {
+    "cwd": ".",
+    "dataset": "输入数据集（请替换）",
+    "outputPath": "report.json",
+    "parser": "JSON.parse",
+    "valueRange": "按业务量纲人工复核"
+  },
+  "suggestedMaxCalls": 50
+}

@@ -1,0 +1,27 @@
+{
+  "id": "research-brief",
+  "version": 1,
+  "name": "研究简报",
+  "description": "围绕一个问题产出带可查来源的研究简报，关键论断均有出处且写明不确定性。",
+  "type": "research",
+  "task": "在 . 下就「研究问题（请替换）」写一份研究简报（读者：技术读者）：结论先行，关键论断附来源。",
+  "taskTemplate": "在 {{cwd}} 下就「{{question}}」写一份研究简报（读者：{{audience}}）：结论先行，关键论断附来源。",
+  "acceptance": [
+    "至少 3 条可查来源，按 SOURCES_JSON 格式列出 url/title/date",
+    "每条关键论断都能对应到具体来源；无来源或孤证论断 0 条",
+    "简报覆盖现状、证据、反例、结论，并明确写出限制与不确定性"
+  ],
+  "acceptanceTemplate": [
+    "至少 {{minSources}} 条可查来源，按 SOURCES_JSON 格式列出 url/title/date",
+    "每条关键论断都能对应到具体来源；无来源或孤证论断 0 条",
+    "简报覆盖{{angles}}，并明确写出限制与不确定性"
+  ],
+  "vars": {
+    "cwd": ".",
+    "question": "研究问题（请替换）",
+    "audience": "技术读者",
+    "minSources": 3,
+    "angles": "现状、证据、反例、结论"
+  },
+  "suggestedMaxCalls": 50
+}

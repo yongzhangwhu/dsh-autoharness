@@ -1,0 +1,27 @@
+{
+  "id": "doc-readme-eval",
+  "taskSetVersion": 1,
+  "type": "doc",
+  "title": "在 README 记录评测任务集",
+  "task": "在 README.md 新增 “## Evaluation task set” 一节（放在 Development 之前），并在 README.zh-CN.md 新增对应的「## 评测任务集」一节（放在「开发」之前）：说明 eval/tasks/*.json 是回归任务集，覆盖 code、doc、data、research 四类；每个任务含 id、type、task、acceptance、expect（期望结果）与 maxCalls；给出校验命令 node eval/verify-tasks.mjs，并说明新增任务只需新增 JSON、删除或修改任务要记录到基线变更里。中英文内容保持一致，只改这两个文件。",
+  "initialArtifacts": [
+    "README.md",
+    "README.zh-CN.md",
+    "eval/tasks/code-bugfix-truncate.json"
+  ],
+  "acceptance": "README.md 含 `## Evaluation task set` 标题，README.zh-CN.md 含 `## 评测任务集` 标题\n两节都列出 code、doc、data、research 四类，并说明每个任务的字段至少含 id/type/task/acceptance/expect/maxCalls\n两节都给出 `node eval/verify-tasks.mjs` 命令\ngit diff 只有 README.md 与 README.zh-CN.md，且两节语义一致（章节条数相同）",
+  "expect": {
+    "status": "done",
+    "artifacts": [
+      "README.md",
+      "README.zh-CN.md"
+    ],
+    "checks": [
+      "两个 README 都出现新章节标题",
+      "四类任务与六个字段均被说明",
+      "校验命令出现两次（每个文件各一次）",
+      "git diff --name-only 只列出两个 README"
+    ]
+  },
+  "maxCalls": 40
+}

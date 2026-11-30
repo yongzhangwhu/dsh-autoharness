@@ -1,0 +1,26 @@
+{
+  "id": "code-bugfix-truncate",
+  "taskSetVersion": 1,
+  "type": "code",
+  "title": "修复 truncate 的宽度边界 bug",
+  "task": "在 index.js 中修复 truncate(s, n) 的边界 bug：当 n <= 0 时当前实现仍返回 1 个字符的「…」，而调用方给的是 0 或负的截断宽度；修复后 n <= 0 一律返回空串，n >= 1 的行为保持不变（超出长度才截断为前 n 个字符并追加「…」）。把 truncate 改为具名导出（export function truncate），新增 test/truncate.mjs 并通过 import { truncate } from '../index.js' 调用，覆盖 n = -1、0、1、恰好等于字符串长度、超长五种输入，并在文件末尾输出 MAIN_EXIT: 0。",
+  "initialArtifacts": [
+    "index.js",
+    "test/verdict.mjs"
+  ],
+  "acceptance": "node test/truncate.mjs 退出码为 0，且 stdout 含 MAIN_EXIT: 0\ntest/truncate.mjs 通过 import { truncate } from '../index.js' 取到函数（truncate 已具名导出）\n用例断言 truncate('abc', -1) === ''、truncate('abc', 0) === ''、truncate('abc', 1) === 'a…'、truncate('abc', 3) === 'abc'、truncate('abcd', 3) === 'abc…'\ngit diff 只包含 index.js 的 truncate 导出/实现与新增 test/truncate.mjs，未改动其它文件",
+  "expect": {
+    "status": "done",
+    "artifacts": [
+      "index.js",
+      "test/truncate.mjs"
+    ],
+    "checks": [
+      "node test/truncate.mjs → exit 0",
+      "n <= 0 返回空串",
+      "n >= 1 行为与修复前一致",
+      "npm test 仍全绿"
+    ]
+  },
+  "maxCalls": 45
+}

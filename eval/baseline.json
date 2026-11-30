@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "taskSetVersion": 1,
+  "commit": "d0559a4",
+  "recordedAt": "2026-11-30",
+  "metrics": {
+    "successRate": 1,
+    "calls": 129,
+    "durationMs": 3180,
+    "retryRate": 0.063,
+    "userCorrections": 0,
+    "schemaInvalid": 0
+  },
+  "tolerances": {
+    "callsFactor": 1.1,
+    "durationFactor": 1.2
+  },
+  "notes": "L1 replay baseline. successRate is a 0..1 fraction; calls/durationMs are aggregate replay totals; retryRate = attemptsTotal / startedLeaves. Only update after a green gate plus manual review, and keep the previous version in eval/baseline.prev.json."
+}

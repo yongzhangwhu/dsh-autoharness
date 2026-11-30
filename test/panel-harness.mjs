@@ -317,6 +317,10 @@ function progressFixture(spec) {
     tree: root,
     // C1：run 级成本账本。旧 run 没有 usage 时面板不渲染这一行。
     usage: spec.usage || null,
+    // K2：终态 run 的指标（calls / byRole / elapsedMs / activeMs / leafDone /
+    // leafTotal / retryRate / resumes / userCorrections）。旧 run 没有 metrics 时
+    // 面板不渲染指标行。
+    metrics: spec.metrics || null,
   };
   return {
     run,
@@ -340,6 +344,7 @@ function progressFixture(spec) {
       leafPercent: percent,
       durationMs: spec.durationMs,
       usage: spec.usage || null,
+      metrics: spec.metrics || null,
       maxRunCalls: (spec.usage && spec.usage.maxRunCalls) || null,
     },
     // 期望值：列表与详情都要输出这一组
@@ -376,6 +381,20 @@ const progressDoneFixture = progressFixture({
   warnings: [{ kind: "leaf-cap", message: "完成后仍保留的历史告警" }],
   // C1：面板要能看见 run 级调用数与硬上限（按角色分布）。
   usage: { calls: 7, byRole: { planner: 1, executor: 3, verifier: 3 }, elapsedMs: 130000, maxRunCalls: 180 },
+  // K2：终态 run 的指标行要和 usage / 叶子进度对得上。
+  metrics: {
+    calls: 7,
+    byRole: { planner: 1, executor: 3, verifier: 3 },
+    elapsedMs: 130000,
+    activeMs: 120000,
+    leafTotal: 3,
+    leafDone: 3,
+    leafFail: 0,
+    attemptsTotal: 1,
+    retryRate: 0.33,
+    resumes: 1,
+    userCorrections: 1,
+  },
 });
 
 const progressPartialFixture = progressFixture({
@@ -1559,6 +1578,15 @@ async function main() {
       check("进度夹具 " + st + "：列表当前叶子 id", cardText.indexOf("当前 " + fx.expected.currentDisplay) >= 0,
         cardText.replace(/\s+/g, " ").slice(0, 150));
     }
+    // K2：终态 run 的列表卡要显示 run.metrics 的关键指标（与工具输出同口径）。
+    if (fx.run.metrics) {
+      check("K2 面板：" + st + " 列表卡显示 run 级指标（calls / leafDone / retryRate）", !!card &&
+        cardText.indexOf("指标 calls 7") >= 0 &&
+        cardText.indexOf("leafDone 3/leafTotal 3") >= 0 &&
+        cardText.indexOf("retryRate 0.33") >= 0 &&
+        cardText.indexOf("userCorrections 1") >= 0,
+        cardText.replace(/\s+/g, " ").slice(0, 220));
+    }
   }
 
   // 7b) 详情：同一组进度数字 + 当前叶子 + 轮询生命周期
@@ -1600,6 +1628,17 @@ async function main() {
       check("C1 面板：详情显示 run 调用数与上限",
         detailText.indexOf("调用 7/180（planner 1 · executor 3 · verifier 3）") >= 0,
         detailText.replace(/\s+/g, " ").slice(0, 220));
+      // K2：详情同屏显示 run.metrics 的关键指标（calls / leafDone / retryRate 等）。
+      check("K2 面板：详情显示 run 级指标（calls / leafDone / retryRate / resumes）",
+        detailText.indexOf("指标 calls 7") >= 0 &&
+        detailText.indexOf("byRole planner 1 / executor 3 / verifier 3") >= 0 &&
+        detailText.indexOf("elapsedMs 130000ms") >= 0 &&
+        detailText.indexOf("activeMs 120000ms") >= 0 &&
+        detailText.indexOf("leafDone 3/leafTotal 3") >= 0 &&
+        detailText.indexOf("retryRate 0.33") >= 0 &&
+        detailText.indexOf("resumes 1") >= 0 &&
+        detailText.indexOf("userCorrections 1") >= 0,
+        detailText.replace(/\s+/g, " ").slice(0, 300));
     }
 
     // 轮询：running 继续；done / partial 终态后停下。

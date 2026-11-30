@@ -322,6 +322,29 @@ window.__ModuleLoader__.load({
       return text + (roles.length ? "（" + roles.join(" · ") + "）" : "");
     }
 
+    // K2 指标：终态 / 暂停 / error 的 run 带 run.metrics（11 键）。这里展示
+    // calls / byRole / elapsedMs / activeMs / leafDone / leafTotal / retryRate /
+    // resumes / userCorrections，键名与工具输出、metrics.jsonl 完全一致，
+    // 便于对账与 grep；旧 run 没有 metrics 时返回空串，面板不渲染这一行。
+    function metricsText(run) {
+      var m = run && run.metrics;
+      if (!m || typeof m !== "object") return "";
+      var roles = [];
+      var byRole = m.byRole || {};
+      Object.keys(byRole).forEach(function (k) {
+        if (byRole[k]) roles.push(k + " " + byRole[k]);
+      });
+      var rate = typeof m.retryRate === "number" ? Math.round(m.retryRate * 1000) / 1000 : 0;
+      return "指标 calls " + (m.calls || 0) +
+        " · byRole " + (roles.length ? roles.join(" / ") : "—") +
+        " · elapsedMs " + (m.elapsedMs || 0) + "ms" +
+        " · activeMs " + (m.activeMs || 0) + "ms" +
+        " · leafDone " + (m.leafDone || 0) + "/leafTotal " + (m.leafTotal || 0) +
+        " · retryRate " + rate +
+        " · resumes " + (m.resumes || 0) +
+        " · userCorrections " + (m.userCorrections || 0);
+    }
+
     // run 是否还在跑：只有这三种状态值得继续 /state 轮询，其余（done / partial / paused /
     // error / interrupted）都是终态，轮询应当停下。
     function isLiveStatus(st) {
@@ -1017,6 +1040,11 @@ window.__ModuleLoader__.load({
       var usageLine = usageText(run)
         ? h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 12, wordBreak: "break-word" } }, usageText(run))
         : null;
+      // K2：终态 run 的指标行（与工具输出同源：run.metrics）。
+      var metricStr = metricsText(run);
+      var metricsLine = metricStr
+        ? h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 12, wordBreak: "break-word" } }, metricStr)
+        : null;
 
       var currentDisplay = displayLeafId(run, run.current);
       var currentLine = live && run.current
@@ -1105,6 +1133,7 @@ window.__ModuleLoader__.load({
         h("div", { className: "card accent", style: { marginTop: 12 } },
           meta,
           usageLine,
+          metricsLine,
           currentLine,
           h("div", { style: { marginTop: 12 } },
             h("div", { className: "label", style: { marginBottom: 4 } }, "验收标准"),
@@ -1660,6 +1689,7 @@ window.__ModuleLoader__.load({
             items.map(function (r) {
               var cur = selRunId === r.runId;
               var ls = leafStatsOf(r);
+              var mt = metricsText(r);
               return h("div", { key: r.runId, className: "card" + (cur ? " accent" : ""), role: "button", tabIndex: 0, "aria-label": "打开任务 " + r.task, style: { marginTop: 8, cursor: "pointer" }, onClick: function () { selectRun(r.runId); }, onKeyDown: keyActivate(function () { selectRun(r.runId); }) },
                 h("div", { className: "h", style: { marginBottom: 6 } },
                   h("span", { className: "dot", style: { background: g.dot, flex: "none" } }),
@@ -1673,7 +1703,8 @@ window.__ModuleLoader__.load({
                   h("span", null, "已完成 " + ls.done + "/" + ls.total + " 叶子 · " + ls.percent + "%"),
                   h("span", null, "运行时长 " + runDurationText(r)),
                   h("span", { className: ls.fail ? "fail" : "" }, "失败 " + ls.fail),
-                  h("span", { style: { color: r.warningCount ? "var(--warn)" : undefined } }, "告警 " + (r.warningCount || 0))));
+                  h("span", { style: { color: r.warningCount ? "var(--warn)" : undefined } }, "告警 " + (r.warningCount || 0))),
+                mt ? h("div", { className: "mono faint", style: { marginTop: 2, fontSize: 12, wordBreak: "break-word" } }, mt) : null);
             }));
         });
         // 删除确认：先显示「确认删除任务？」，确认后才调 delete，避免误删。
@@ -1790,6 +1821,7 @@ window.__ModuleLoader__.load({
           recent.length ? recent.map(function (r) {
             var col = r.status === "done" || r.status === "partial" ? "var(--ok)" : r.status === "error" ? "var(--fail)" : "var(--info)";
             var ls = leafStatsOf(r);
+            var mt = metricsText(r);
             return h("div", { key: r.runId, className: "card", role: "button", tabIndex: 0, "aria-label": "打开任务 " + r.task, style: { marginTop: 8, cursor: "pointer" }, onClick: function () { selectRun(r.runId); }, onKeyDown: keyActivate(function () { selectRun(r.runId); }) },
               h("div", { className: "h", style: { marginBottom: 4 } },
                 h("span", { className: "dot", style: { background: col, flex: "none" } }),
@@ -1800,7 +1832,8 @@ window.__ModuleLoader__.load({
                 h("span", null, "已完成 " + ls.done + "/" + ls.total + " 叶子 · " + ls.percent + "%"),
                 h("span", null, "运行时长 " + runDurationText(r)),
                 h("span", { className: ls.fail ? "fail" : "" }, "失败 " + ls.fail),
-                h("span", { style: { color: r.warningCount ? "var(--warn)" : undefined } }, "告警 " + (r.warningCount || 0))));
+                h("span", { style: { color: r.warningCount ? "var(--warn)" : undefined } }, "告警 " + (r.warningCount || 0))),
+              mt ? h("div", { className: "mono faint", style: { marginTop: 2, fontSize: 12, wordBreak: "break-word" } }, mt) : null);
           }) : (runsLoading
             ? h("div", { className: "card muted", style: { marginTop: 8 } }, "任务列表加载中…")
             : h("div", { className: "card muted", style: { marginTop: 8 } }, "任务列表为空：还没有任务，点「新建任务」开始")),

@@ -1,0 +1,27 @@
+{
+  "id": "research-verdict-fail-closed",
+  "taskSetVersion": 1,
+  "type": "research",
+  "title": "调研结构化判定应 fail-closed 的实践",
+  "task": "围绕「LLM/agent 的验收判定应 fail-closed（没有显式 VERDICT 就判失败）」做一个研究简报，产出 eval/sandbox/research-verdict/brief.md 与 eval/sandbox/research-verdict/sources.json。brief.md 采用「结论先行」结构，包含结论、证据、反例与限制四节，正文不超过 800 字；每条关键论断后用 [S1]/[S2] 标注来源。sources.json 至少 3 条来源，每条含 url、title、date、publisher、verified（抓取时 HTTP 200 记 true），优先官方文档或论文。不得编造来源；抓取失败的来源要写明失败原因并在正文中降级表述。",
+  "initialArtifacts": [
+    "index.js",
+    "test/verdict.mjs",
+    "docs/audit/external-refs.md"
+  ],
+  "acceptance": "eval/sandbox/research-verdict/brief.md 存在且含结论、证据、反例、限制四个小节\neval/sandbox/research-verdict/sources.json 至少 3 条来源，每条含非空 url/title/date/publisher，url 以 http(s):// 开头\nbrief.md 中每条关键论断都带 [S#] 标注，且编号都能在 sources.json 中找到对应条目\nsources.json 中没有 verified=false 的来源被当作确定证据引用",
+  "expect": {
+    "status": "done",
+    "artifacts": [
+      "eval/sandbox/research-verdict/brief.md",
+      "eval/sandbox/research-verdict/sources.json"
+    ],
+    "checks": [
+      "简报四节齐全且字数 ≤ 800",
+      "来源 ≥ 3 且字段完整",
+      "论断与来源一一对应",
+      "失败抓取被明确标注"
+    ]
+  },
+  "maxCalls": 60
+}
