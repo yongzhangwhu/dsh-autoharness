@@ -1,9 +1,12 @@
-// judgeVerdict 回归测试。
+// judgeVerdict 回归测试（D1：判定口径合一）。
 //
-// 背景：旧实现用全文正则扫退出码（`exit 1`），verifier 做负向测试（删文件 → 预期失败
-// → exit 1）时会把已经 PASS 的增量一票否决成 FAIL。这里锁定正确口径：
-//   - VERDICT 行决定结论；
-//   - 只有单独声明的 MAIN_EXIT（主验证命令退出码）能改判；
+// 背景：旧实现有两个会「翻判」的口子：
+//   1) 全文正则扫退出码（`exit 1`），verifier 做负向测试时把已经 PASS 的增量误判成 FAIL；
+//   2) 没有 VERDICT 行时用末段关键词兜底，同一份输出会因后文写了「通过 / 不通过」而改判。
+// 现在锁定唯一口径：
+//   - 没有 VERDICT 行 → FAIL（后文关键词不能改判）；
+//   - 有 VERDICT 行 → 以第一个 VERDICT 行为准；
+//   - 只有单独声明的 MAIN_EXIT（主验证命令退出码）能改判，非 0 → FAIL；
 //   - 反例/负向测试的 exit 1 只写进理由，不影响判定。
 
 import assert from "node:assert/strict";
@@ -47,20 +50,26 @@ const cases = [
   },
   {
     name: "非 code 类型不读退出码",
-    text: "结论：PASS\n备注：旧接口 exit 1",
+    text: "VERDICT: PASS\n备注：旧接口 exit 1",
     type: "doc",
     want: true,
   },
   {
-    name: "无 VERDICT 时按末段关键词兜底（通过）",
-    text: "检查完成，全部通过",
+    name: "无 VERDICT 即使全文说「通过」也 FAIL（D1：关键词不再兜底）",
+    text: "检查完成，全部通过，验收达标",
     type: "code",
-    want: true,
+    want: false,
   },
   {
-    name: "无 VERDICT 时按末段关键词兜底（不通过）",
+    name: "无 VERDICT 即使全文说「不通过」也 FAIL（同一口径）",
     text: "检查完成，有一项不通过",
     type: "code",
+    want: false,
+  },
+  {
+    name: "有 PASS 关键词但没有 VERDICT 行 → FAIL",
+    text: "结论：PASS\n- 所有测试通过",
+    type: "doc",
     want: false,
   },
   {

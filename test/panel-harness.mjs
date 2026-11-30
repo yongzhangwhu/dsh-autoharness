@@ -315,6 +315,8 @@ function progressFixture(spec) {
     steps: spec.steps || [],
     warnings: spec.warnings || [],
     tree: root,
+    // C1：run 级成本账本。旧 run 没有 usage 时面板不渲染这一行。
+    usage: spec.usage || null,
   };
   return {
     run,
@@ -337,6 +339,8 @@ function progressFixture(spec) {
       leafFail: fail,
       leafPercent: percent,
       durationMs: spec.durationMs,
+      usage: spec.usage || null,
+      maxRunCalls: (spec.usage && spec.usage.maxRunCalls) || null,
     },
     // 期望值：列表与详情都要输出这一组
     expected: {
@@ -370,6 +374,8 @@ const progressDoneFixture = progressFixture({
     { agent: "verifier", label: "验证 P3", status: "done", detail: "VERDICT: PASS" },
   ],
   warnings: [{ kind: "leaf-cap", message: "完成后仍保留的历史告警" }],
+  // C1：面板要能看见 run 级调用数与硬上限（按角色分布）。
+  usage: { calls: 7, byRole: { planner: 1, executor: 3, verifier: 3 }, elapsedMs: 130000, maxRunCalls: 180 },
 });
 
 const progressPartialFixture = progressFixture({
@@ -1585,6 +1591,16 @@ async function main() {
       pcText.indexOf("失败 " + fx.expected.fail) >= 0 &&
       pcText.indexOf("告警 " + fx.expected.warnings) >= 0,
       pcText.replace(/\s+/g, " ").slice(0, 180));
+
+    // C1：带 usage 的 run 详情要显示调用数 / 上限 / 按角色分布（在「需求」页）。
+    if (st === "done") {
+      const demandTab = buttonByText("需求");
+      if (demandTab) { demandTab.props.onClick(); await settle(); }
+      const detailText = textOf(tree);
+      check("C1 面板：详情显示 run 调用数与上限",
+        detailText.indexOf("调用 7/180（planner 1 · executor 3 · verifier 3）") >= 0,
+        detailText.replace(/\s+/g, " ").slice(0, 220));
+    }
 
     // 轮询：running 继续；done / partial 终态后停下。
     const pollsBefore = statePollCount(fx.run.runId);

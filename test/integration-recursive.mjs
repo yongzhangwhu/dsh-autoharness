@@ -95,6 +95,9 @@ let execCalls = [];
 let cwdCalls = [];
 let verifyCalls = [];
 let reflectCalls = [];
+let runVerifyCalls = [];
+// run 级整体验收的假 verifier 输出：默认通过；测试可改写以构造「只交部分产物」。
+let runAcceptanceVerdict = () => "VERDICT: PASS\n- 整体验收逐项通过";
 let verifierPass = () => true;
 // 暂停用例：在第一次 executor 返回后触发宿主 pause 路由，验证下一个叶子不会开始。
 let onExecutorDone = null;
@@ -141,6 +144,11 @@ const subagents = {
       reflectCalls.push(id);
       return { result: Promise.resolve({ output: "修复 " + id }) };
     }
+    if (role === "run-verifier") {
+      runVerifyCalls.push(text);
+      const value = typeof runAcceptanceVerdict === "function" ? runAcceptanceVerdict(text) : runAcceptanceVerdict;
+      return { result: Promise.resolve({ output: value }) };
+    }
     throw new Error("unknown role: " + role);
   },
 };
@@ -175,7 +183,9 @@ const ctx = {
   },
 };
 
-mod.apply(ctx);
+// 本文件覆盖既有行为（递归 / 预算 / 续跑 / 暂停）：关闭 K5 自动续跑、沿用默认
+// run 调用上限，让每个用例仍只跑一轮；K5 / C1 配额等新行为在 self-iteration.mjs 里测。
+mod.apply(ctx, { autoResume: { maxRounds: 0 } });
 
 check("注册了 autoharness_run 工具", !!tool);
 check(

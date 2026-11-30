@@ -192,7 +192,7 @@ run status    = done | partial（run 级不会标 fail）
 没有构建步骤：宿主半是普通 ESM（`index.js`），客户端半是浏览器模块（`client.js`），由 DSH 客户端加载器加载。
 
 ```bash
-npm test          # 计划树 + 集成 + 面板 + 宿主路由 + verdict + 窄屏/可访问性 harness
+npm test          # 计划树 + 集成 + 自迭代闭环 + 面板 + 宿主路由 + verdict + 窄屏/可访问性 harness
 npm run preview   # 把详情页渲染到 test/out/run-detail.html
 ```
 
@@ -202,7 +202,8 @@ npm run preview   # 把详情页渲染到 test/out/run-detail.html
 | `test/integration-recursive.mjs` | 假 subagents 驱动真实 `autoharness_run`：递归拆解 → 叶子串行执行、兄弟失败不阻塞、rollup → run 状态、超限叶子本轮跳过且 resume 后完成、执行预算耗尽保留 pending、续跑跳过 done、旧格式迁移、半棵树重规划、`syncPlanState` 面板派生 |
 | `test/panel-harness.mjs` | 用最小 React 桩件 + 假 `fetch` 驱动面板：任务列表、完成/进行中/失败/中断/树形 state 详情、叶子不重复渲染、轮询不覆盖已选任务、返回导航；空任务 / HTTP 409 / 网络错误 / 等待开始 / 自动跳转的向导状态；二次确认删除；列表加载中与空列表占位；列表与详情的叶子进度夹具；只有运行中的 run 保持轮询 |
 | `test/host-routes.mjs` | 宿主路由：注册、列表/详情、404、启动时中断标记、其它数据不被改动（在临时 HOME 副本里跑） |
-| `test/verdict.mjs` | `judgeVerdict` 回归（VERDICT 行、MAIN_EXIT、负向测试） |
+| `test/self-iteration.mjs` | 假 subagents 驱动自迭代闭环：plan gate 把占位/未覆盖契约标成 `contract-gap`、run 级整体验收让「只交部分产物」收口 partial、`usage.calls/byRole/elapsedMs` 与 `maxRunCalls` 硬上限、并发 `resume` 返回 409 且只执行一次、usage 跨 resume 累计、有界自动续跑（≤2 轮且不重跑 done 叶子） |
+| `test/verdict.mjs` | `judgeVerdict` 回归（VERDICT 行、MAIN_EXIT、负向测试、无 VERDICT → FAIL） |
 | `test/responsive-a11y.mjs` | 用 `render-preview` 生成首页/列表/详情/向导，静态检查溢出容器、`:focus-visible`、`aria-label` 与可聚焦标记，并在 375×900 下检查；本机有 Chrome / Edge / Chromium 时再通过 CDP 真实测量 `scrollWidth <= clientWidth` 和 Tab / focus 行为（不装依赖；没有浏览器时浏览器部分干净跳过） |
 
 想用自己的历史数据跑：

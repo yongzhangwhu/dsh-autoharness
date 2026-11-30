@@ -33,22 +33,55 @@ var DEFAULT_TOOL_TIMEOUT_MS = 8 * 60 * 60 * 1000;
 var MAX_TOOL_TIMEOUT_MS = 2147483647; // Node 定时器上限
 var TIMEOUT_CONFIG_FILE = path.join(os.homedir(), ".dsh", "autoharness-config.json");
 
-export function resolveToolTimeoutMs(config, env) {
+function readConfigFile(env) {
   var cfgFile = (env && env.AH_CONFIG_FILE) || TIMEOUT_CONFIG_FILE;
+  try {
+    var raw = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+    return raw && typeof raw === "object" ? raw : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+export function resolveToolTimeoutMs(config, env) {
+  var cfg = readConfigFile(env);
   var v = config && Number(config.toolTimeoutMs);
-  if (!Number.isInteger(v) || v <= 0) {
-    try {
-      var raw = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
-      v = Number(raw && raw.toolTimeoutMs);
-    } catch (e) {
-      v = undefined;
-    }
-  }
-  if (!Number.isInteger(v) || v <= 0) {
-    v = Number(env && env.AH_TOOL_TIMEOUT_MS);
-  }
+  if (!Number.isInteger(v) || v <= 0) v = Number(cfg.toolTimeoutMs);
+  if (!Number.isInteger(v) || v <= 0) v = Number(env && env.AH_TOOL_TIMEOUT_MS);
   if (!Number.isInteger(v) || v <= 0) v = DEFAULT_TOOL_TIMEOUT_MS;
   return Math.min(v, MAX_TOOL_TIMEOUT_MS);
+}
+
+// run 级累计硬上限：跨 resume 累计，不随单次执行预算重置。默认 180，可配置。
+export function resolveMaxRunCalls(config, env) {
+  var cfg = readConfigFile(env);
+  var v = config && Number(config.maxRunCalls);
+  if (!Number.isInteger(v) || v <= 0) v = Number(cfg.maxRunCalls);
+  if (!Number.isInteger(v) || v <= 0) v = Number(env && env.AH_MAX_RUN_CALLS);
+  if (!Number.isInteger(v) || v <= 0) v = 180;
+  return Math.max(1, Math.min(v, 100000));
+}
+
+// partial 后自动续跑轮数。默认 2；0 = 关闭（与旧行为一致）。
+export function resolveAutoResumeMaxRounds(config, env) {
+  var cfg = readConfigFile(env);
+  var v = config && config.autoResume && Number(config.autoResume.maxRounds);
+  if (!Number.isInteger(v) || v < 0) v = config && Number(config.autoResumeMaxRounds);
+  if (!Number.isInteger(v) || v < 0) {
+    v = cfg.autoResume && Number(cfg.autoResume.maxRounds);
+  }
+  if (!Number.isInteger(v) || v < 0) v = Number(env && env.AH_AUTO_RESUME_ROUNDS);
+  if (!Number.isInteger(v) || v < 0) v = 2;
+  return Math.max(0, Math.min(v, 10));
+}
+
+export function resolveLeaseTtlMs(config, env) {
+  var cfg = readConfigFile(env);
+  var v = config && Number(config.leaseTtlMs);
+  if (!Number.isInteger(v) || v <= 0) v = Number(cfg.leaseTtlMs);
+  if (!Number.isInteger(v) || v <= 0) v = Number(env && env.AH_LEASE_TTL_MS);
+  if (!Number.isInteger(v) || v <= 0) v = 8 * 60 * 60 * 1000;
+  return Math.max(1000, Math.min(v, MAX_TOOL_TIMEOUT_MS));
 }
 
 // 预算只在这一处定义：规划最多用 40%，剩下的大致按每个叶子 2 次调用估算。
@@ -93,17 +126,38 @@ function markInterrupted() {
       r.status = "interrupted";
       r.error = r.error || "任务在 DSH 重启前未完成（执行进程已中断）";
       r.interruptedAt = Date.now();
+      // 进程重启后不可能还有执行者：清掉租约，允许用户立即 resume。
+      r.lease = null;
       changed++;
     }
   });
-  if (changed) writeRuns();
+  if (changed) {
+    try {
+      writeRuns();
+    } catch (e) {
+      /* 落盘失败不影响启动 */
+    }
+  }
 }
 
 function writeRuns() {
   var s = store();
   var arr = Array.from(s.runs.values()).slice(-50);
   fs.mkdirSync(path.dirname(RUNS_FILE), { recursive: true });
-  fs.writeFileSync(RUNS_FILE, JSON.stringify(arr, null, 2), "utf8");
+  // 原子落盘：先写同目录临时文件，再 rename 覆盖。进程在写一半时被杀也不会留下
+  // 半个 JSON，下一次启动仍能读到上一份完整状态。
+  var tmp = RUNS_FILE + ".tmp-" + process.pid + "-" + randomUUID().slice(0, 8);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(arr, null, 2), "utf8");
+    fs.renameSync(tmp, RUNS_FILE);
+  } catch (e) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch (_) {
+      /* 临时文件可能没创建成功 */
+    }
+    throw e;
+  }
 }
 
 function saveRuns() {
@@ -130,23 +184,17 @@ function truncate(s, n) {
   return s.length > n ? s.slice(0, n) + "…" : s;
 }
 
-// 判定 verifier 结论：优先 VERDICT 行，没写时按末段关键词兜底。
-// 退出码只认 verifier 单独声明的 MAIN_EXIT（主验证命令）；不扫全文 —— 负向测试/反例
-// 里的「exit 1」表示「本应失败、确实失败了」，不能反过来把 PASS 一票否决。
+// 判定 verifier 结论：只认显式的 VERDICT 行。
+// - 没有 VERDICT 行 → FAIL（不再用末段关键词兜底：后文里的「通过 / 不通过」不能改判）；
+// - 有 VERDICT 以它为准（第一个 VERDICT 行优先）；
+// - 另有单独声明的 MAIN_EXIT（主验证命令退出码）只作为结构化硬信号：非 0 → FAIL。
+// 退出码不扫全文 —— 负向测试/反例里的「exit 1」表示「本应失败、确实失败了」，
+// 不能反过来把 PASS 一票否决。
 export function judgeVerdict(vText, type) {
   var text = String(vText == null ? "" : vText);
-  var m =
-    /VERDICT:\s*(PASS|FAIL)/i.exec(text) ||
-    /(?:判定|结论|结果)\s*[:：]?\s*(PASS|FAIL)/i.exec(text);
-  var passed;
-  if (m) {
-    passed = /PASS/i.test(m[1]);
-  } else {
-    var tail = text.slice(-300);
-    if (/(FAIL|不通过|未通过|判定失败)/i.test(tail)) passed = false;
-    else if (/(PASS|通过|合格|符合要求)/i.test(tail)) passed = true;
-    else passed = false;
-  }
+  var m = /VERDICT\s*[:：]\s*(PASS|FAIL)/i.exec(text);
+  if (!m) return false;
+  var passed = /PASS/i.test(m[1]);
   if (type === "code") {
     var me = /MAIN_EXIT\s*[:：=]\s*(-?\d+)/i.exec(text);
     if (!me) me = /主命令[^\n]{0,24}?exit\s*code\s*[:：=]?\s*(-?\d+)/i.exec(text);
@@ -309,6 +357,163 @@ function overCapPendingLeaves(root) {
   });
 }
 
+// ===================== 验收契约 / plan gate =====================
+// 只看「整体 acceptance 是否被计划覆盖」，不做语义改写。仅在 acceptance 明确有多项
+// （换行或分号分隔）时才做覆盖检查，避免把一句话验收误判成契约不足。
+var PLACEHOLDER_VALUES = /^(?:\.+|…+|一句话目标|可执行的验收方式|完成|做好|todo|tbd|n\/a|na)$/i;
+var REQ_STOPWORDS = new Set([
+  "实现", "需要", "保持", "全部", "所有", "并且", "以及", "通过", "验收", "完成",
+  "成功", "必须", "不要", "不得", "可以", "项目", "任务", "要求", "结果", "使用",
+]);
+
+export function isPlaceholderText(s) {
+  var t = String(s == null ? "" : s).trim().replace(/\s+/g, " ");
+  if (!t) return true;
+  if (/^[.\u2026·…\s\-—_]+$/.test(t)) return true;
+  return PLACEHOLDER_VALUES.test(t);
+}
+
+function splitAcceptanceItems(acceptance) {
+  return String(acceptance || "")
+    .split(/\r?\n|[；;]/)
+    .map(function (s) {
+      return s.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, "").trim();
+    })
+    .filter(function (s) {
+      return s.length >= 2;
+    });
+}
+
+function requirementTokens(text) {
+  var low = String(text || "").toLowerCase();
+  var out = [];
+  var latin = low.match(/[a-z0-9][a-z0-9_./:@-]{1,}/g) || [];
+  latin.forEach(function (t) {
+    if (!REQ_STOPWORDS.has(t)) out.push(t);
+  });
+  var cjkRuns = low.match(/[\u4e00-\u9fff]{2,}/g) || [];
+  cjkRuns.forEach(function (run) {
+    if (run.length <= 6) {
+      if (!REQ_STOPWORDS.has(run)) out.push(run);
+      return;
+    }
+    for (var i = 0; i < run.length - 1; i++) {
+      var bg = run.slice(i, i + 2);
+      if (!REQ_STOPWORDS.has(bg)) out.push(bg);
+    }
+  });
+  var seen = new Set();
+  return out.filter(function (t) {
+    if (seen.has(t)) return false;
+    seen.add(t);
+    return true;
+  });
+}
+
+/**
+ * plan gate：检查计划是否覆盖整体 acceptance。
+ * - 叶子 goal/verify 不能是省略号/模板占位符；
+ * - acceptance 有多项时，每一项至少有一个叶子的 goal/verify 命中关键词；
+ * - 单句 acceptance 只做占位符检查（避免把一句话验收误判成覆盖不足）。
+ * 返回 {ok, skipped, gaps, requirements}，由宿主决定「重拆或标契约不足」。
+ */
+export function gatePlanContract(root, acceptance) {
+  var acc = String(acceptance || "").trim();
+  var leaves = flattenLeaves(root);
+  var gaps = [];
+  if (!leaves.length) {
+    gaps.push({ type: "no-leaves", message: "计划没有可执行叶子" });
+  }
+  leaves.forEach(function (leaf) {
+    if (isPlaceholderText(leaf.goal)) {
+      gaps.push({ type: "placeholder", nodeId: leaf.id, field: "goal", value: leaf.goal });
+    }
+    if (isPlaceholderText(leaf.verify)) {
+      gaps.push({ type: "placeholder", nodeId: leaf.id, field: "verify", value: leaf.verify });
+    }
+  });
+  var requirements = splitAcceptanceItems(acc);
+  if (!acc) {
+    return { ok: gaps.length === 0, skipped: true, gaps: gaps, requirements: [] };
+  }
+  if (requirements.length >= 2) {
+    var hay = leaves
+      .map(function (leaf) {
+        return [leaf.id, leaf.title, leaf.goal, leaf.verify].join(" ");
+      })
+      .join(" ")
+      .toLowerCase();
+    requirements.forEach(function (req) {
+      var toks = requirementTokens(req);
+      if (!toks.length) return;
+      var covered = toks.some(function (t) {
+        return hay.indexOf(t) >= 0;
+      });
+      if (!covered) {
+        gaps.push({
+          type: "uncovered",
+          requirement: req,
+          tokens: toks.slice(0, 8),
+        });
+      }
+    });
+  }
+  return {
+    ok: gaps.length === 0,
+    skipped: false,
+    gaps: gaps,
+    requirements: requirements,
+  };
+}
+
+function retryableLeaves(root) {
+  return flattenLeaves(root).filter(function (leaf) {
+    return leaf.status === "fail" || leaf.status === "pending";
+  });
+}
+
+function leaseIsActive(run) {
+  if (!run || !run.lease || !run.lease.owner) return false;
+  if (Number(run.lease.expiresAt) <= Date.now()) return false;
+  return run.status === "planning" || run.status === "executing" || run.status === "running";
+}
+
+function acquireLease(run, owner, ttlMs) {
+  if (leaseIsActive(run)) return false;
+  run.lease = { owner: owner, expiresAt: Date.now() + ttlMs, acquiredAt: Date.now() };
+  return true;
+}
+
+function releaseLease(run, owner) {
+  if (run && run.lease && run.lease.owner === owner) {
+    run.lease = null;
+    return true;
+  }
+  return false;
+}
+
+function normalizeUsage(raw) {
+  var u = raw && typeof raw === "object" ? raw : {};
+  var byRole = u.byRole && typeof u.byRole === "object" ? u.byRole : {};
+  var calls = Number(u.calls);
+  return {
+    calls: Number.isFinite(calls) && calls >= 0 ? calls : 0,
+    byRole: byRole,
+    elapsedMs: Number(u.elapsedMs) >= 0 ? Number(u.elapsedMs) : 0,
+    startedAt: Number(u.startedAt) || Date.now(),
+    maxRunCalls: Number(u.maxRunCalls) || 0,
+  };
+}
+
+function usageByRoleText(usage) {
+  var parts = [];
+  var byRole = (usage && usage.byRole) || {};
+  Object.keys(byRole).forEach(function (k) {
+    if (byRole[k]) parts.push(k + " " + byRole[k]);
+  });
+  return parts.join(" · ");
+}
+
 // 面板/列表展示用：把当前叶子的展示 id（面板视图里的 <id>-A1）反查出来。
 function displayCurrentId(run) {
   var current = run && run.current;
@@ -346,6 +551,10 @@ function applyFinalLeafCap(root, planCalls) {
 export function apply(ctx, config) {
   // 工具调用超时：默认 8 小时，插件 config / 配置文件 / 环境变量均可覆盖。
   var toolTimeoutMs = resolveToolTimeoutMs(config, process.env);
+  // run 级成本硬上限（跨 resume 累计）、自动续跑轮数与执行租约 TTL。
+  var maxRunCalls = resolveMaxRunCalls(config, process.env);
+  var autoResumeMaxRounds = resolveAutoResumeMaxRounds(config, process.env);
+  var leaseTtlMs = resolveLeaseTtlMs(config, process.env);
   // 只在冷启动时从磁盘加载并标记中断：热重载时 store 已存在，
   // 不能把还在跑的 run 误标成 interrupted。
   if (!globalThis[STORE_KEY]) loadRuns();
@@ -431,6 +640,7 @@ export function apply(ctx, config) {
           var leafDone = leaves.filter(function (leaf) { return leaf.status === "done"; }).length;
           var leafFail = leaves.filter(function (leaf) { return leaf.status === "fail"; }).length;
           var durationMs = Math.max(0, (x.updatedAt || x.createdAt || 0) - (x.createdAt || 0));
+          var usage = x.usage || null;
           return {
             runId: x.runId,
             task: x.task,
@@ -449,6 +659,9 @@ export function apply(ctx, config) {
             leafFail: leafFail,
             leafPercent: leafTotal ? Math.round((leafDone / leafTotal) * 100) : 0,
             durationMs: durationMs,
+            usage: usage,
+            calls: usage ? usage.calls || 0 : 0,
+            maxRunCalls: (usage && usage.maxRunCalls) || maxRunCalls,
           };
         });
       json(res, 200, { runs: list });
@@ -622,6 +835,14 @@ export function apply(ctx, config) {
         if (!runId) return json(res, 400, { error: "runId 不能为空" });
         var run = store().runs.get(runId);
         if (!run) return json(res, 404, { error: "run not found" });
+        // 执行租约：正在执行（或租约未过期）的 run 不允许重复 resume。
+        if (leaseIsActive(run)) {
+          return json(res, 409, {
+            error: "run 正在执行中（lease 未过期），不能重复 resume",
+            runId: runId,
+            lease: { owner: run.lease.owner, expiresAt: run.lease.expiresAt },
+          });
+        }
         var agent = currentAgent();
         if (!agent || typeof agent.followup !== "function") {
           return json(res, 409, {
@@ -681,6 +902,8 @@ export function apply(ctx, config) {
           plan: { type: "array", items: { type: "object" } },
           steps: { type: "array", items: { type: "object" } },
           warningCount: { type: "number" },
+          usage: { type: "object" },
+          acceptancePassed: { type: "boolean" },
           error: { type: "string" },
           stack: { type: "string" },
         },
@@ -692,6 +915,17 @@ export function apply(ctx, config) {
         lines.push("AutoHarness 运行 " + v.runId + " · " + (v.status || "unknown"));
         if (v.error) lines.push("错误：" + v.error);
         if (v.stack) lines.push("堆栈：\n" + v.stack);
+        if (v.usage) {
+          var byRole = usageByRoleText(v.usage);
+          lines.push(
+            "调用 " +
+              (v.usage.calls || 0) +
+              " / " +
+              (v.usage.maxRunCalls || "?") +
+              (byRole ? "（" + byRole + "）" : "") +
+              (v.acceptancePassed === false ? " · 整体验收未通过" : "")
+          );
+        }
         if (v.warningCount) lines.push("告警：" + v.warningCount + " 条（详见 state.warnings）");
         if ((v.phases || []).length) {
           lines.push("阶段：");
@@ -721,6 +955,17 @@ export function apply(ctx, config) {
         if (!state) {
           return { runId: resumeId, status: "error", error: "run not found: " + resumeId };
         }
+        // 幂等续跑：执行租约未过期时，第二个 resume 直接 409，不改任何状态。
+        if (leaseIsActive(state)) {
+          return {
+            runId: resumeId,
+            status: "busy",
+            busy: true,
+            httpStatus: 409,
+            error: "run 正在执行中（lease 未过期），不能重复 resume",
+            lease: { owner: state.lease.owner, expiresAt: state.lease.expiresAt },
+          };
+        }
         state.status = "executing";
         state.phase = "executing";
         state.error = null;
@@ -731,6 +976,14 @@ export function apply(ctx, config) {
         state.phases = state.phases || [];
         state.plan = state.plan || [];
         state.warnings = state.warnings || [];
+        // 成本账本跨 resume 累计，不重置。
+        state.usage = normalizeUsage(state.usage);
+        state.usage.maxRunCalls = maxRunCalls;
+        state.autoResume = {
+          rounds: 0,
+          maxRounds: autoResumeMaxRounds,
+          totalRounds: (state.autoResume && Number(state.autoResume.totalRounds)) || 0,
+        };
         // 上次在 planning 中途中断（planTree 还没返回）：半棵树不完整，
         // 丢掉半成品重新规划，避免把未拆完的分支误当叶子执行。
         if (state.tree && state.planningComplete === false) {
@@ -755,6 +1008,14 @@ export function apply(ctx, config) {
           pauseRequested: false,
           pauseRequestedAt: null,
           warnings: [],
+          usage: {
+            calls: 0,
+            byRole: {},
+            elapsedMs: 0,
+            startedAt: Date.now(),
+            maxRunCalls: maxRunCalls,
+          },
+          autoResume: { rounds: 0, maxRounds: autoResumeMaxRounds, totalRounds: 0 },
           createdAt: Date.now(),
         };
         s.runs.set(state.runId, state);
@@ -774,6 +1035,32 @@ export function apply(ctx, config) {
         return { runId: state.runId, error: state.error };
       }
 
+      // 执行租约：拿不到说明另一个执行者正在跑同一个 run。
+      var leaseToken = "exec-" + randomUUID();
+      if (!acquireLease(state, leaseToken, leaseTtlMs)) {
+        return {
+          runId: state.runId,
+          status: "busy",
+          busy: true,
+          httpStatus: 409,
+          error: "run 正在执行中（lease 未过期），不能重复执行",
+          lease: state.lease ? { owner: state.lease.owner, expiresAt: state.lease.expiresAt } : null,
+        };
+      }
+      var usageSegmentStart = Date.now();
+      var usageClosed = false;
+      function closeUsage() {
+        if (usageClosed) return;
+        usageClosed = true;
+        state.usage.elapsedMs =
+          (Number(state.usage.elapsedMs) || 0) + Math.max(0, Date.now() - usageSegmentStart);
+      }
+      function renewLease() {
+        if (state.lease && state.lease.owner === leaseToken) {
+          state.lease.expiresAt = Date.now() + leaseTtlMs;
+        }
+      }
+
       var counter = 0;
       var budget = 0;
       var taskCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : (state.cwd || undefined);
@@ -784,7 +1071,16 @@ export function apply(ctx, config) {
           be.code = "AH_BUDGET";
           throw be;
         }
+        if (state.usage.calls >= maxRunCalls) {
+          var rbe = new Error("run 累计调用达到硬上限（" + state.usage.calls + " / " + maxRunCalls + "）");
+          rbe.code = "AH_BUDGET";
+          rbe.ahRunCap = true;
+          throw rbe;
+        }
         budget++;
+        state.usage.calls++;
+        state.usage.byRole[role] = (state.usage.byRole[role] || 0) + 1;
+        renewLease();
         counter++;
         var act = await subagents.startActivation({
           provider: "spawn",
@@ -796,7 +1092,9 @@ export function apply(ctx, config) {
           delivery: "caller",
           cwd: taskCwd,
         });
-        return await act.result;
+        var output = await act.result;
+        renewLease();
+        return output;
       }
 
       // 暂停只在「叶子边界」生效：runIncrement 开头、executeNode 的每个子节点前后。
@@ -849,7 +1147,9 @@ export function apply(ctx, config) {
                 "",
                 "【整体任务】" + truncate(state.task, 1500),
                 "【类型】" + state.type,
-                "【整体验收】" + truncate(state.acceptance || "（未给出，按需求合理推断）", 600),
+                // 整体验收必须原样交给 planner，不能静默截断/改写；否则 plan gate 与最终验收
+                // 看的不是同一份契约。
+                "【整体验收（原文，不得截断或改写）】" + (state.acceptance || "（未给出，按需求合理推断）"),
                 "【类型适配】" + (verifyGuide[state.type] || verifyGuide.code),
                 "",
                 "【当前节点 " + node.id + "】" + node.title,
@@ -867,6 +1167,8 @@ export function apply(ctx, config) {
                 "4. 每个 verify 必须可执行/可核对（命令、断言、文件检查点、证据清单），禁止『完成 XX』『做好 XX』。",
                 "5. 按依赖顺序排列；数量按实际需要，不要为凑数硬拆，也不要该拆不拆。",
                 "6. 子项合起来要覆盖当前节点的目标，不要重复父节点目标。",
+                "7. 叶子合起来必须覆盖【整体验收】的每一项；不能只做其中一部分就宣布整体完成。",
+                "8. 不允许用省略号或模板占位符（如 goal/verify 写 \"...\"）作为叶子目标或验收。",
               ].join("\n");
             };
             state.tree = await planTree({
@@ -977,6 +1279,38 @@ export function apply(ctx, config) {
           state.planningComplete = true;
           syncPlanState(state);
         }
+        // plan gate：规划完成后、执行前检查计划是否覆盖整体 acceptance。
+        // 这里选择「标契约不足」而不是静默放行；最终 run 级验收仍会独立判断，
+        // 契约不足的 run 绝不可能被标成 done。
+        if (state.tree && !state.contractGap) {
+          var gate = gatePlanContract(state.tree, state.acceptance);
+          if (!gate.ok) {
+            state.contractGap = {
+              gaps: gate.gaps.slice(0, 12),
+              gapCount: gate.gaps.length,
+              requirements: gate.requirements.length,
+              at: Date.now(),
+            };
+            var gapText =
+              gate.gaps[0] && gate.gaps[0].type === "uncovered"
+                ? "整体验收项未被任何叶子覆盖：" + gate.gaps[0].requirement
+                : gate.gaps[0]
+                  ? "叶子 " + (gate.gaps[0].nodeId || "?") + " 的 " + (gate.gaps[0].field || "验收") + " 是占位符"
+                  : "计划与整体验收不一致";
+            addWarning(state, "contract-gap", "计划契约不足：" + gapText, {
+              gapCount: gate.gaps.length,
+              gaps: gate.gaps.slice(0, 5),
+            });
+            state.steps.push({
+              agent: "planner",
+              label: "契约不足",
+              status: "fail",
+              detail: gapText + "（run 最多只能 partial）",
+            });
+          } else {
+            state.contractGap = null;
+          }
+        }
         state.phases = panelPhasesFromTree(state.tree);
         state.phase = "executing";
         state.status = "executing";
@@ -1014,6 +1348,7 @@ export function apply(ctx, config) {
               "你是 AutoHarness 的 verifier。当前验证策略：" + vs.name + "。",
               vs.guide,
               "叶子节点 " + leaf.id + " 的验收标准：" + leaf.verify,
+              state.acceptance ? "【整体验收（与 planner 同一份原文，不得截断或改写）】" + state.acceptance : "",
               "",
               "【评分表】（逐项判定；硬性项不通过直接 FAIL）",
               rubricText,
@@ -1021,13 +1356,14 @@ export function apply(ctx, config) {
               "【要求】",
               "1. 必须实际执行/检查，不要凭感觉；code 类型必须真实运行命令并写明 exit code。",
               "2. 回答必须以 VERDICT: PASS 或 VERDICT: FAIL 开头（第一行就是它，不要写任何其他内容在前面）。",
-              "3. 第二行起逐项写：- <项>：[通过/不通过] <简短证据>。",
-              "4. 不要请求人工确认；无法确证时给出最可能判定并注明不确定点。",
-              "5. 判定口径：只依据「验收标准」是否满足来判定；次要建议、风格、命名等写进理由里，但不要因此改判 FAIL。",
+              "3. 没有 VERDICT 行一律按 FAIL 处理；后文里的『通过 / 不通过』不能改变 VERDICT。",
+              "4. 第二行起逐项写：- <项>：[通过/不通过] <简短证据>。",
+              "5. 不要请求人工确认；无法确证时给出最可能判定并注明不确定点。",
+              "6. 判定口径：只依据「验收标准」是否满足来判定；次要建议、风格、命名等写进理由里，但不要因此改判 FAIL。",
             ];
             if (state.type === "code") {
               vPrompt.push(
-                "6. 另起一行写 `MAIN_EXIT: <主验证命令的退出码>`（0 = 成功）。负向测试/反例（删文件、改坏配置等「本应失败」的检查）的退出码只写进理由并标注「反例/预期失败」，不要写进 MAIN_EXIT，也不要因为反例返回 1 就改判 FAIL。"
+                "7. 另起一行写 `MAIN_EXIT: <主验证命令的退出码>`（0 = 成功）。负向测试/反例（删文件、改坏配置等「本应失败」的检查）的退出码只写进理由并标注「反例/预期失败」，不要写进 MAIN_EXIT，也不要因为反例返回 1 就改判 FAIL。"
               );
             }
             var vRes = await spawn("verifier", vPrompt.join("\n"));
@@ -1090,34 +1426,182 @@ export function apply(ctx, config) {
           return node.status === "done";
         }
 
-        var budgetExhausted = false;
-        try {
-          await executeNode(state.tree);
-        } catch (e) {
-          if (!isBudgetError(e)) throw e;
-          // 执行期预算耗尽不是 run error：没跑到的叶子标 pending，run 按 partial 收尾。
-          budgetExhausted = true;
-          settleAfterBudget(state.tree);
-          // overCap 叶子本轮本来就不执行，不能算进「预算耗尽欠下的 pending」。
-          var budgetPending = budgetPendingSummary(state.tree);
-          addWarning(
-            state,
-            "execution-budget",
-            "子代理调用预算耗尽（" +
-              budget + " / " + MAX_CALLS + "）：" +
-              budgetPending.pending +
-              " 个叶子保留为 pending" +
-              (budgetPending.overCap ? "（另有 " + budgetPending.overCap + " 个超限叶子 pending，见 leaf-cap-skipped）" : "") +
-              "，可 resume 继续",
-            { totalCalls: budget, maxCalls: MAX_CALLS, pendingLeaves: budgetPending.pending, overCapLeaves: budgetPending.overCap }
-          );
-          state.steps.push({
-            agent: "executor",
-            label: "执行预算耗尽",
-            status: "fail",
-            detail: "已跑 " + budget + " / " + MAX_CALLS + " 次；剩余叶子标 pending，可 resume 继续",
-          });
+        // 每一轮执行都重新从树上跑未完成叶子；done 子树直接跳过。
+        async function executeRound() {
+          var exhausted = false;
+          try {
+            await executeNode(state.tree);
+          } catch (e) {
+            if (!isBudgetError(e)) throw e;
+            // 执行期预算耗尽不是 run error：没跑到的叶子标 pending，run 按 partial 收尾。
+            exhausted = true;
+            settleAfterBudget(state.tree);
+            // overCap 叶子本轮本来就不执行，不能算进「预算耗尽欠下的 pending」。
+            var budgetPending = budgetPendingSummary(state.tree);
+            var hardCap = !!(e && e.ahRunCap);
+            addWarning(
+              state,
+              "execution-budget",
+              (hardCap
+                ? "run 累计调用达到硬上限（" + state.usage.calls + " / " + maxRunCalls + "）："
+                : "子代理调用预算耗尽（" + budget + " / " + MAX_CALLS + "）：") +
+                budgetPending.pending +
+                " 个叶子保留为 pending" +
+                (budgetPending.overCap ? "（另有 " + budgetPending.overCap + " 个超限叶子 pending，见 leaf-cap-skipped）" : "") +
+                "，可 resume 继续",
+              {
+                totalCalls: budget,
+                maxCalls: MAX_CALLS,
+                runCalls: state.usage.calls,
+                maxRunCalls: maxRunCalls,
+                hardCap: hardCap,
+                pendingLeaves: budgetPending.pending,
+                overCapLeaves: budgetPending.overCap,
+              }
+            );
+            state.steps.push({
+              agent: "executor",
+              label: hardCap ? "run 调用硬上限" : "执行预算耗尽",
+              status: "fail",
+              detail: hardCap
+                ? "run 累计 " + state.usage.calls + " / " + maxRunCalls + " 次；剩余叶子标 pending，可 resume 继续"
+                : "已跑 " + budget + " / " + MAX_CALLS + " 次；剩余叶子标 pending，可 resume 继续",
+            });
+          }
+          syncPlanState(state);
+          return exhausted;
         }
+
+        // run 级整体验收：叶子全结束后，用同一份原始 acceptance 再判一次整体，
+        // 防止「每个叶子都过、但整体只完成了一部分」被标成 done。
+        async function runAcceptance() {
+          var acceptance = String(state.acceptance || "").trim();
+          if (!acceptance) return { passed: true, skipped: true, reason: "no-acceptance" };
+          if (budget >= MAX_CALLS || state.usage.calls >= maxRunCalls) {
+            addWarning(state, "run-acceptance-skipped", "调用预算已耗尽，未能执行 run 级整体验收；本轮最多 partial", {
+              runCalls: state.usage.calls,
+              maxRunCalls: maxRunCalls,
+            });
+            state.steps.push({
+              agent: "verifier",
+              label: "整体验收",
+              status: "fail",
+              detail: "调用预算耗尽，未能执行整体验收（run 最多 partial）",
+            });
+            return { passed: false, skipped: true, reason: "budget" };
+          }
+          var leaves = flattenLeaves(state.tree);
+          var leafLines = leaves
+            .map(function (leaf) {
+              return "- " + leaf.id + " [" + leaf.status + "] goal=" + leaf.goal + " | verify=" + leaf.verify;
+            })
+            .join("\n");
+          var evidenceLines = (state.steps || [])
+            .slice(-60)
+            .map(function (step) {
+              return "- " + step.agent + "/" + step.label + " (" + step.status + ")" + (step.detail ? "：" + truncate(step.detail, 240) : "");
+            })
+            .join("\n");
+          var prompt = [
+            "你是 AutoHarness 的 run 级验收 verifier。所有叶子已经结束，请对照【整体验收】判断整个 run 是否真正达标。",
+            "【整体验收（原文，与 planner/leaf verifier 同一份，不得截断或改写）】",
+            acceptance,
+            "",
+            "【计划契约缺口】" + (state.contractGap ? "有：" + JSON.stringify(state.contractGap.gaps || []).slice(0, 800) : "无"),
+            "【叶子结果】",
+            leafLines || "（没有叶子）",
+            "【执行证据摘要】",
+            evidenceLines || "（没有执行记录）",
+            "",
+            "【要求】",
+            "1. 必须逐项核对整体验收；只满足部分项 → FAIL。",
+            "2. 回答第一行必须是 VERDICT: PASS 或 VERDICT: FAIL；没有 VERDICT 行按 FAIL。",
+            "3. 第二行起写 - <验收项>：[通过/不通过] <可核对证据>。",
+            "4. 不要因为叶子自称完成就放过；以可核对产物/命令/证据为准。",
+          ].join("\n");
+          var text = "";
+          try {
+            var res = await spawn("run-verifier", prompt);
+            text = extractText(res && res.output);
+          } catch (e) {
+            if (!isBudgetError(e)) throw e;
+            addWarning(state, "run-acceptance-skipped", "整体验收调用时预算耗尽；本轮最多 partial", {
+              runCalls: state.usage.calls,
+              maxRunCalls: maxRunCalls,
+            });
+            state.steps.push({
+              agent: "verifier",
+              label: "整体验收",
+              status: "fail",
+              detail: "整体验收调用时预算耗尽（run 最多 partial）",
+            });
+            return { passed: false, skipped: true, reason: "budget" };
+          }
+          var passed = judgeVerdict(text, state.type);
+          state.steps.push({
+            agent: "verifier",
+            label: "整体验收",
+            status: passed ? "done" : "fail",
+            verdict: passed ? "PASS" : "FAIL",
+            detail:
+              "VERDICT: " +
+              (passed ? "PASS" : "FAIL") +
+              "｜" +
+              truncate(text.replace(/^\s*VERDICT\s*[:：]\s*(?:PASS|FAIL)[^\n]*\n?/i, ""), 180),
+          });
+          if (!passed) {
+            addWarning(state, "run-acceptance", "整体验收未通过：叶子完成不等于整体 acceptance 达标", {
+              leaves: leaves.length,
+              doneLeaves: leaves.filter(function (leaf) { return leaf.status === "done"; }).length,
+            });
+          }
+          return { passed: passed, skipped: false, text: truncate(text, 600) };
+        }
+
+        // 首轮执行 + K5 有界自动续跑：partial 后重试 fail/pending 叶子，最多 N 轮。
+        var budgetExhausted = await executeRound();
+        var autoRounds = 0;
+        while (
+          !budgetExhausted &&
+          autoRounds < autoResumeMaxRounds &&
+          state.tree.status !== "done"
+        ) {
+          var retry = retryableLeaves(state.tree);
+          if (!retry.length || budget >= MAX_CALLS || state.usage.calls >= maxRunCalls) break;
+          autoRounds++;
+          clearOverCap(state.tree);
+          state.autoResume = {
+            rounds: autoRounds,
+            maxRounds: autoResumeMaxRounds,
+            totalRounds: ((state.autoResume && state.autoResume.totalRounds) || 0) + 1,
+          };
+          state.steps.push({
+            agent: "auto-resume",
+            label: "自动续跑 第" + autoRounds + "轮",
+            status: "done",
+            detail:
+              "重试 " +
+              retry.length +
+              " 个失败/pending 叶子（上限 " +
+              autoResumeMaxRounds +
+              " 轮；run 调用 " +
+              state.usage.calls +
+              " / " +
+              maxRunCalls +
+              "）",
+          });
+          saveRuns();
+          budgetExhausted = await executeRound();
+        }
+        state.autoResume = {
+          rounds: autoRounds,
+          maxRounds: autoResumeMaxRounds,
+          totalRounds: ((state.autoResume && state.autoResume.totalRounds) || 0),
+        };
+
+        var acceptanceResult = await runAcceptance();
+        state.acceptanceResult = acceptanceResult;
+        state.acceptancePassed = acceptanceResult.passed;
         syncPlanState(state);
         var skippedOverCap = overCapPendingLeaves(state.tree);
         if (skippedOverCap.length) {
@@ -1138,8 +1622,12 @@ export function apply(ctx, config) {
         }
         state.current = null;
         state.phase = "done";
-        state.status = state.tree.status === "done" ? "done" : "partial";
-        if (budgetExhausted) state.status = "partial";
+        var fullyDone =
+          state.tree.status === "done" &&
+          !state.contractGap &&
+          acceptanceResult.passed !== false &&
+          !budgetExhausted;
+        state.status = fullyDone ? "done" : "partial";
         saveRuns();
         return {
           runId: state.runId,
@@ -1148,6 +1636,10 @@ export function apply(ctx, config) {
           plan: state.plan,
           steps: state.steps,
           warningCount: (state.warnings || []).length,
+          usage: state.usage,
+          acceptancePassed: acceptanceResult.passed,
+          autoResume: state.autoResume,
+          contractGap: state.contractGap || null,
         };
       } catch (e) {
         // 暂停不是错误：把未完成的节点退回 pending（保留 done / fail），run 记 paused，
@@ -1182,6 +1674,11 @@ export function apply(ctx, config) {
         state.stack = String((e && e.stack) || "").split("\n").slice(0, 8).join("\n");
         saveRuns();
         return { runId: state.runId, status: "error", error: state.error, stack: state.stack };
+      } finally {
+        // 无论正常结束、暂停还是异常：结算本段耗时、释放租约（幂等），再落盘一次。
+        closeUsage();
+        releaseLease(state, leaseToken);
+        saveRuns();
       }
     },
   });
@@ -1204,9 +1701,13 @@ export function apply(ctx, config) {
           "- verify 必须是可执行/可核对的验收方式（命令、断言、文件检查点、证据清单），不是空泛的『完成 XX』。",
           "叶子判定：一次执行能完成，且 verify 能用命令/断言/文件检查点核对，就是叶子；否则继续拆。",
           "执行闭环：叶子按数组顺序串行 → executor 实现 → verifier 独立验证（code 跑测试/doc 查结构/research 查来源/data 校验格式/design 查视觉/manual 尽力判定）→ 失败 reflector 反思并修复重试（最多 3 次）。失败分支不阻塞兄弟分支；子节点状态上卷到父节点（全 done → done，部分完成 → partial，全失败 → fail）。",
+          "判定口径：verifier 必须首行写 VERDICT: PASS 或 VERDICT: FAIL；没有 VERDICT 行一律 FAIL，后文里的『通过/不通过』不能改判。code 类型另有 MAIN_EXIT 硬信号，非 0 → FAIL。",
+          "验收契约：planner 与 verifier 使用同一份完整 acceptance，不截断不改写；规划完成后 plan gate 检查叶子是否覆盖整体验收，不覆盖标『契约不足』；所有叶子结束后再跑一次 run 级整体验收，不达标 run=partial，绝不因叶子全 done 就直接 done。",
           "状态口径：节点有 done / partial / fail / pending；run 级只有 done / partial（全失败或预算耗尽也是 partial），不会把整轮 run 标成 fail；预算耗尽时剩余叶子保留为 pending 并记 warning。",
-          "上下文最小化：planner 每次只看整体任务 + 当前节点；executor/verifier 只看叶子目标与验收，不传整棵计划树。",
-          "预算：总子代理调用 90 次，最大深度 5 层；规划最多用 40%（36 次），规划期粗上限约 27 个叶子。规划结束后按实际调用数重算最终上限 max(1, floor((90-规划调用数)/2))（planCalls ≥ 1 时最高 44；45 仅是 planCalls=0 的理论值），所以规划只花 1 次时 28 叶可以一轮跑完。到限时把当前节点当作叶子继续规划，不丢内容；planner 给多少子项就收多少，不截断（>8 个或叶子超最终上限都会记 warning）。超过最终上限的叶子标 overCap/ pending，本轮不执行，run 结束为 partial；resume 会重置预算、清除 overCap 后继续执行它们。",
+          "上下文最小化：planner 每次只看整体任务 + 当前节点；executor/verifier 只看叶子目标与验收（verifier 另带整体 acceptance 原文），不传整棵计划树。",
+          "成本：run.usage 记录 calls / byRole / elapsedMs，跨 resume 累计不重置；单次执行预算 90 次，run 累计硬上限 maxRunCalls（默认 180，可配置），超限停止并 run=partial + warning。工具输出与面板都显示 usage 和上限。",
+          "续跑：run 带执行租约 lease {owner, expiresAt}，同一 run 并发 resume 只有一个能执行，另一个得到 409；落盘先写临时文件再 rename，进程中断不会留下半个 JSON。partial 后自动 resume 失败/pending 叶子，最多 autoResume.maxRounds 轮（默认 2，设 0 关闭），受 maxRunCalls 约束，不重跑 done。",
+          "预算：单次执行总子代理调用 90 次，最大深度 5 层；规划最多用 40%（36 次），规划期粗上限约 27 个叶子。规划结束后按实际调用数重算最终上限 max(1, floor((90-规划调用数)/2))（planCalls ≥ 1 时最高 44；45 仅是 planCalls=0 的理论值），所以规划只花 1 次时 28 叶可以一轮跑完。到限时把当前节点当作叶子继续规划，不丢内容；planner 给多少子项就收多少，不截断（>8 个或叶子超最终上限都会记 warning）。超过最终上限的叶子标 overCap/ pending，本轮不执行，run 结束为 partial；resume 会重置单次预算、清除 overCap 后继续执行它们。",
           "支持 cwd 指定子代理工作目录（用于改造外部项目）；支持 resume 传已有 runId 续跑，跳过已完成子树，旧格式 run 会自动迁移后继续。",
           "何时用：任务复杂、可递归拆解、需要客观验收（跑测试、查产出）。何时不用：一句话能答完的、纯聊天、不需要验证的。",
         ].join("\n"),

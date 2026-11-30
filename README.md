@@ -196,7 +196,7 @@ Not implemented (kept in [docs/DESIGN.md](docs/DESIGN.md) as the original design
 No build step: the host half is plain ESM (`index.js`), the client half is a browser module (`client.js`) loaded by the DSH client loader.
 
 ```bash
-npm test          # plan tree + integration + panel + host route + verdict + responsive/a11y harnesses
+npm test          # plan tree + integration + self-iteration loop + panel + host route + verdict + responsive/a11y harnesses
 npm run preview   # render the detail page to test/out/run-detail.html
 ```
 
@@ -206,7 +206,8 @@ npm run preview   # render the detail page to test/out/run-detail.html
 | `test/integration-recursive.mjs` | Real `autoharness_run` loop with fake subagents: recursive split → serial leaf execution, sibling failure does not block, rollup → run status, over-cap leaves skipped then completed on resume, execution-budget exhaustion keeps pending leaves, resume skips done, legacy migration, half-tree replanning, `syncPlanState` panel derivation |
 | `test/panel-harness.mjs` | Panel rendering and navigation with a minimal React shim + fake `fetch`: task list, done/running/error/interrupted/tree detail, no duplicate leaf row, polling does not overwrite the selected run, back navigation; empty-task / HTTP 409 / network error / waiting / auto-jump wizard states; two-step delete; loading and empty list placeholders; leaf progress fixtures (list + detail); polling stays active only for live runs |
 | `test/host-routes.mjs` | Host web routes with a temp `HOME` copy of the run file: route registration, list/detail, 404, startup `interrupted` marking, file left untouched elsewhere |
-| `test/verdict.mjs` | `judgeVerdict` regression cases (VERDICT line, MAIN_EXIT, negative tests) |
+| `test/self-iteration.mjs` | Self-iteration loop with fake subagents: plan gate marks placeholder/uncovered contracts as `contract-gap`, run-level acceptance keeps a half-done run `partial`, `usage.calls/byRole/elapsedMs` and `maxRunCalls` cut-off, concurrent `resume` returns 409 and executes once, usage accumulates across resume, bounded auto-resume (≤2 rounds, never reruns done leaves) |
+| `test/verdict.mjs` | `judgeVerdict` regression cases (VERDICT line, MAIN_EXIT, negative tests, no VERDICT → FAIL) |
 | `test/responsive-a11y.mjs` | Renders home/list/detail/wizard through `render-preview`, then statically checks overflow containers, `:focus-visible`, `aria-label`s and focusable markup at 375×900; when Chrome/Edge/Chromium is available it also measures `scrollWidth <= clientWidth` and real Tab/focus behaviour over CDP (no extra dependency; browser part is skipped cleanly when no browser is installed) |
 
 To try the tests against your own history:

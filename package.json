@@ -33,7 +33,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node test/verdict.mjs && node test/plan-tree.mjs && node test/integration-recursive.mjs && node test/panel-harness.mjs && node test/host-routes.mjs && node test/responsive-a11y.mjs",
+    "test": "node test/verdict.mjs && node test/plan-tree.mjs && node test/integration-recursive.mjs && node test/self-iteration.mjs && node test/panel-harness.mjs && node test/host-routes.mjs && node test/responsive-a11y.mjs",
     "preview": "node test/render-preview.mjs"
   },
   "license": "MIT",

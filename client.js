@@ -308,6 +308,20 @@ window.__ModuleLoader__.load({
       return fmtSpan(run.createdAt, run.createdAt + ms) || "—";
     }
 
+    // run 级成本账本：调用数 / 硬上限 + 按角色分布。旧 run 没有 usage 时不渲染。
+    function usageText(run) {
+      var u = run && run.usage;
+      if (!u || typeof u !== "object") return "";
+      var cap = u.maxRunCalls || run.maxRunCalls || 180;
+      var text = "调用 " + (u.calls || 0) + "/" + cap;
+      var roles = [];
+      var byRole = u.byRole || {};
+      Object.keys(byRole).forEach(function (k) {
+        if (byRole[k]) roles.push(k + " " + byRole[k]);
+      });
+      return text + (roles.length ? "（" + roles.join(" · ") + "）" : "");
+    }
+
     // run 是否还在跑：只有这三种状态值得继续 /state 轮询，其余（done / partial / paused /
     // error / interrupted）都是终态，轮询应当停下。
     function isLiveStatus(st) {
@@ -1000,6 +1014,9 @@ window.__ModuleLoader__.load({
 
       var meta = h("div", { className: "mono faint", style: { marginTop: 10, fontSize: 12 } },
         (run.type || "code") + " · " + run.runId + " · 创建 " + fmtTime(run.createdAt) + (live ? "" : span ? " · 耗时 " + span : ""));
+      var usageLine = usageText(run)
+        ? h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 12, wordBreak: "break-word" } }, usageText(run))
+        : null;
 
       var currentDisplay = displayLeafId(run, run.current);
       var currentLine = live && run.current
@@ -1087,6 +1104,7 @@ window.__ModuleLoader__.load({
       var demand = h("div", null,
         h("div", { className: "card accent", style: { marginTop: 12 } },
           meta,
+          usageLine,
           currentLine,
           h("div", { style: { marginTop: 12 } },
             h("div", { className: "label", style: { marginBottom: 4 } }, "验收标准"),
