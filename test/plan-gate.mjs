@@ -1,0 +1,497 @@
+// B2 / B5 验收：解析失败可见 + 深度弱契约 + 占位叶子重拆 / 契约不足。
+//
+// 用法：node test/plan-gate.mjs
+//
+// 纯逻辑（parseNodePlanResult / 占位符 / 弱契约 / planTree 事件 / plan gate）
+// 用脚本化 spawn 直接断言；宿主行为用假的 subagents / webServer 驱动
+// autoharness_run，不启动 DSH、不调真实模型。
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "ah-plan-gate-"));
+fs.mkdirSync(path.join(tempHome, ".dsh"), { recursive: true });
+process.env.USERPROFILE = tempHome;
+process.env.HOME = tempHome;
+fs.writeFileSync(path.join(tempHome, ".dsh", "autoharness-runs.json"), "[]", "utf8");
+
+const STORE_KEY = "__dsh_autoharness_store__";
+
+let passed = 0;
+let failed = 0;
+function check(name, ok, detail) {
+  if (ok) {
+    passed++;
+    console.log("PASS  " + name + (detail ? "  — " + detail : ""));
+  } else {
+    failed++;
+    console.log("FAIL  " + name + (detail ? "  — " + detail : ""));
+  }
+}
+function eq(name, got, want) {
+  check(name, Object.is(got, want), "want=" + JSON.stringify(want) + " got=" + JSON.stringify(got));
+}
+
+const mod = await import(new URL("../index.js", import.meta.url).href);
+const {
+  parseNodePlanResult,
+  hasExecutableHint,
+  isWeakContractLeaf,
+  isPlaceholderText,
+  planTree,
+  flattenLeaves,
+} = await import(new URL("../lib/plan-tree.mjs", import.meta.url).href);
+
+// ---------- 1) parseNodePlanResult：解析失败带 reason: parse-error ----------
+
+{
+  const garbage = parseNodePlanResult("我觉得不用拆了");
+  eq("B2 解析: 非 JSON → ok=false", garbage.ok, false);
+  eq("B2 解析: 非 JSON → reason=parse-error", garbage.reason, "parse-error");
+  eq("B2 解析: 非 JSON → detail=no-json", garbage.detail, "no-json");
+  eq("B2 解析: 解析失败时 plan=null", garbage.plan, null);
+
+  const empty = parseNodePlanResult("   ");
+  eq("B2 解析: 空输出 → parse-error", empty.reason, "parse-error");
+  eq("B2 解析: 空输出 → detail=empty-output", empty.detail, "empty-output");
+
+  const badShape = parseNodePlanResult('{"foo": 1}');
+  eq("B2 解析: 无有效字段 → parse-error", badShape.reason, "parse-error");
+  eq("B2 解析: 无有效字段 → detail=invalid-shape", badShape.detail, "invalid-shape");
+
+  const good = parseNodePlanResult('{"leaf":true,"goal":"实现 double","verify":"node test.js 退出码 0"}');
+  eq("B2 解析: 合法输出 → ok=true", good.ok, true);
+  eq("B2 解析: 合法输出 reason=null", good.reason, null);
+  eq("B2 解析: 合法输出保留 goal", good.plan && good.plan.goal, "实现 double");
+}
+
+// ---------- 2) 占位符 / 弱契约判定 ----------
+
+check("B5 占位: 省略号", isPlaceholderText("..."));
+check("B5 占位: 全角省略号", isPlaceholderText("……"));
+check("B5 占位: 空串", isPlaceholderText(""));
+check("B5 占位: 「占位」", isPlaceholderText("占位"));
+check("B5 占位: 「占位符」", isPlaceholderText("占位符"));
+check("B5 占位: placeholder", isPlaceholderText("placeholder"));
+check("B5 占位: 「完成」", isPlaceholderText("完成"));
+check("B5 占位: 具体 goal 不算占位", !isPlaceholderText("实现 double 函数并写单测"));
+
+check("B5 可执行: node 命令", hasExecutableHint("node test.js 退出码 0"));
+check("B5 可执行: 文件路径", hasExecutableHint("docs/onboarding.md 文件存在"));
+check("B5 可执行: 断言", hasExecutableHint("断言 3 个场景全部通过"));
+check("B5 可执行: 空泛「完成 XX」不算", !hasExecutableHint("完成 XX"));
+check("B5 可执行: 空串不算", !hasExecutableHint(""));
+
+check("B5 弱契约: verify 为空 → weak", isWeakContractLeaf("实现登录", ""));
+check("B5 弱契约: verify 空泛 → weak", isWeakContractLeaf("实现登录", "完成登录"));
+check("B5 弱契约: verify 有命令 → 不 weak", !isWeakContractLeaf("实现登录", "node test/login.test.js 退出码 0"));
+check("B5 弱契约: goal 占位 → weak", isWeakContractLeaf("...", "node test.js"));
+
+// ---------- 3) planTree：解析失败事件 + 叶子 degraded ----------
+
+{
+  const events = [];
+  const spawn = async () => "这不是 JSON，只是一段解释";
+  const root = await planTree({
+    task: "解析失败任务",
+    type: "code",
+    acceptance: "",
+    spawn,
+    maxDepth: 5,
+    planBudget: 10,
+    onStep: (e) => events.push(e),
+  });
+  const leaf = flattenLeaves(root)[0];
+  eq("B2 planTree: 解析失败仍有一个阶段", root.children.length, 1);
+  eq("B2 planTree: 降级叶子带 degraded=parse-error", leaf.degraded, "parse-error");
+  const ev = events.filter((e) => e.event === "parse-error");
+  eq("B2 planTree: 发出 parse-error 事件", ev.length, 1);
+  eq("B2 planTree: 事件 reason=parse-error", ev[0] && ev[0].reason, "parse-error");
+  eq("B2 planTree: 事件带 detail", ev[0] && ev[0].detail, "no-json");
+  eq("B2 planTree: 事件节点 id", ev[0] && ev[0].node.id, "root");
+}
+
+// ---------- 4) planTree：深度到限 + 空泛契约 → weakContract 事件 ----------
+
+{
+  const outputs = [
+    JSON.stringify({
+      leaf: false,
+      children: [{ title: "第一层", goal: "拆第一层", verify: "后续", leaf: false }],
+    }),
+    JSON.stringify({
+      leaf: false,
+      children: [{ title: "更细", goal: "继续拆", leaf: false }],
+    }),
+  ];
+  let call = 0;
+  const events = [];
+  const spawn = async () => outputs[Math.min(call++, outputs.length - 1)];
+  const root = await planTree({
+    task: "弱契约任务",
+    type: "code",
+    acceptance: "",
+    spawn,
+    maxDepth: 2,
+    planBudget: 10,
+    onStep: (e) => events.push(e),
+  });
+  const leaves = flattenLeaves(root);
+  eq("B5 planTree: 深度到限只剩一个叶子", leaves.length, 1);
+  eq("B5 planTree: 叶子标 weakContract", leaves[0].weakContract, true);
+  eq("B5 planTree: 叶子仍补默认 verify", typeof leaves[0].verify === "string" && leaves[0].verify.length > 0, true);
+  const weak = events.filter((e) => e.event === "weak-contract");
+  eq("B5 planTree: 发出 weak-contract 事件", weak.length, 1);
+  eq("B5 planTree: 事件 reason=depth-leaf-weak", weak[0] && weak[0].reason, "depth-leaf-weak");
+}
+
+// ---------- 5) plan gate：占位 / 解析失败降级都算契约不足 ----------
+
+{
+  const tree = {
+    id: "root",
+    leaf: false,
+    children: [
+      { id: "P1", leaf: true, goal: "...", verify: "...", children: [], degraded: "" },
+      {
+        id: "P2",
+        leaf: true,
+        goal: "实现 RSS 渲染",
+        verify: "node check-feed.mjs 退出码 0",
+        children: [],
+        degraded: "parse-error",
+      },
+      {
+        id: "P3",
+        leaf: true,
+        goal: "补单测",
+        verify: "npm test exit 0",
+        children: [],
+        degraded: "",
+      },
+    ],
+  };
+  const gate = mod.gatePlanContract(tree, "");
+  check("B5 gate: 有契约不足时 ok=false", gate.ok === false);
+  check(
+    "B5 gate: 报出占位 gap",
+    gate.gaps.some((g) => g.type === "placeholder" && g.nodeId === "P1"),
+    JSON.stringify(gate.gaps)
+  );
+  check(
+    "B5 gate: 报出解析失败降级 gap",
+    gate.gaps.some((g) => g.type === "parse-degraded" && g.nodeId === "P2"),
+    JSON.stringify(gate.gaps)
+  );
+  const clean = mod.gatePlanContract(
+    { id: "root", leaf: false, children: [tree.children[2]] },
+    ""
+  );
+  eq("B5 gate: 正常叶子通过", clean.ok, true);
+  const contractIds = mod.contractGapLeaves(tree).map((leaf) => leaf.id);
+  eq("B5 gate: contractGapLeaves 命中占位与降级叶子", contractIds.join(","), "P1,P2");
+}
+
+// ---------- 假 DSH 环境 ----------
+
+const stats = { planner: 0, executor: 0, verifier: 0, reflector: 0, runVerifier: 0 };
+const prompts = { planner: [], verifier: [] };
+const execIds = [];
+const verifyIds = [];
+let plannerScript = [];
+let verifierPass = () => true;
+let runVerdict = () => "VERDICT: PASS\n- 整体验收逐项通过";
+
+function leafIdOf(text) {
+  const m = /叶子节点[：:\s]*([A-Za-z0-9._\-]+)/.exec(String(text));
+  return m ? m[1] : "?";
+}
+
+const subagents = {
+  async startActivation(opts) {
+    const role = opts.label;
+    const text = (opts.prompt && opts.prompt[0] && opts.prompt[0].text) || "";
+    if (role === "planner") {
+      stats.planner++;
+      prompts.planner.push(text);
+      const out = plannerScript.shift();
+      if (out == null) throw new Error("unexpected planner call");
+      return { result: Promise.resolve({ output: typeof out === "function" ? out(text) : out }) };
+    }
+    if (role === "executor") {
+      stats.executor++;
+      const id = leafIdOf(text);
+      execIds.push(id);
+      return { result: Promise.resolve({ output: "完成 " + id }) };
+    }
+    if (role === "verifier") {
+      stats.verifier++;
+      const id = leafIdOf(text);
+      verifyIds.push(id);
+      const ok = verifierPass(id);
+      return {
+        result: Promise.resolve({
+          output: "VERDICT: " + (ok ? "PASS" : "FAIL") + "\n- 逐项检查\nMAIN_EXIT: 0",
+        }),
+      };
+    }
+    if (role === "reflector") {
+      stats.reflector++;
+      return { result: Promise.resolve({ output: "按验收项重做" }) };
+    }
+    if (role === "run-verifier") {
+      stats.runVerifier++;
+      return { result: Promise.resolve({ output: runVerdict(text) }) };
+    }
+    throw new Error("unknown role: " + role);
+  },
+};
+
+const routes = new Map();
+const webServer = {
+  register(route) {
+    routes.set(route.path, route);
+  },
+};
+
+let tool = null;
+const ctx = {
+  get(name) {
+    if (name === "webServer") return webServer;
+    if (name === "subagents") return subagents;
+    if (name === "systemPrompt") return null;
+    return null;
+  },
+  tools: {
+    register(def) {
+      if (def.name === "autoharness_run") tool = def;
+    },
+  },
+  on() {},
+  effect(fn) {
+    return fn();
+  },
+};
+mod.apply(ctx, { autoResume: { maxRounds: 0 } });
+const agent = { id: "agent-plan-gate", session: { header: {} }, followup() {} };
+
+function run(args) {
+  return tool.execute(args, { agent: { id: "session-plan-gate" }, signal: undefined });
+}
+
+function routeGet(url) {
+  const route = routes.get("/autoharness/api/state");
+  if (!route) throw new Error("state route not registered");
+  return new Promise((resolve) => {
+    let status = 200;
+    let body = "";
+    const res = {
+      writeHead(s) {
+        status = s;
+      },
+      end(chunk) {
+        if (chunk) body += chunk;
+        resolve({ status, body });
+      },
+    };
+    route.handler({ url, method: "GET", on() {} }, res);
+  });
+}
+
+function stepLabels(r) {
+  return (r.steps || []).map((s) => s.label);
+}
+
+function reset(script) {
+  plannerScript = script.slice();
+  stats.planner = 0;
+  stats.executor = 0;
+  execIds.length = 0;
+  verifyIds.length = 0;
+  prompts.planner.length = 0;
+  verifierPass = () => true;
+}
+
+try {
+  // ---------- B2 集成：planner 返回非法 JSON → warning + step + 面板标记，run partial ----------
+
+  {
+    reset(["这不是 JSON"]);
+    const r = await run({ task: "解析失败任务", type: "code", acceptance: "npm test exit 0" });
+    eq("B2 集成: run 收口 partial（不 error）", r.status, "partial");
+    eq("B2 集成: 只重拆一次（planner 共 2 次）", stats.planner, 2);
+    const persisted = JSON.parse((await routeGet("/autoharness/api/state?run=" + r.runId)).body);
+    check(
+      "B2 集成: warning 含 parse-error",
+      (persisted.warnings || []).some((w) => w.kind === "parse-error"),
+      JSON.stringify((persisted.warnings || []).map((w) => w.kind))
+    );
+    check(
+      "B2 集成: step 记录解析失败降级",
+      stepLabels(r).some((l) => /^解析失败降级 /.test(l)),
+      stepLabels(r).join(",")
+    );
+    eq("B2 集成: 降级叶子仍被执行", stats.executor, 1);
+    eq("B2 集成: plan 项带 degraded=parse-error", r.plan[0] && r.plan[0].degraded, "parse-error");
+    check(
+      "B2 集成: contractGap 含 parse-degraded",
+      !!r.contractGap && r.contractGap.gaps.some((g) => g.type === "parse-degraded"),
+      JSON.stringify(r.contractGap && r.contractGap.gaps)
+    );
+    eq("B2 集成: 落盘 plan 项带 degraded", persisted.plan[0] && persisted.plan[0].degraded, "parse-error");
+    eq("B2 集成: 落盘树叶子带 degraded", persisted.tree && persisted.tree.children[0].degraded, "parse-error");
+
+    // 重拆成功时 degraded 标记要清掉，run 可以正常完成。
+    reset([
+      "这不是 JSON",
+      JSON.stringify({
+        leaf: true,
+        goal: "按任务写实现",
+        verify: "node test.js 退出码 0",
+      }),
+    ]);
+    const fixed = await run({ task: "解析失败后重拆修复", type: "code", acceptance: "npm test exit 0" });
+    eq("B2 重拆修复: run done", fixed.status, "done");
+    eq("B2 重拆修复: degraded 已清除", fixed.plan[0] && fixed.plan[0].degraded, "");
+    check("B2 重拆修复: 没有契约不足", fixed.contractGap === null, JSON.stringify(fixed.contractGap));
+  }
+
+  // ---------- B5 集成：占位叶子 → 重拆一次成功 → 正常执行完成 ----------
+
+  {
+    reset([
+      JSON.stringify({ leaf: true, goal: "...", verify: "..." }),
+      JSON.stringify({
+        leaf: false,
+        children: [
+          { title: "实现渲染器", goal: "实现 RSS 渲染器", verify: "node check-feed.mjs 退出码 0", leaf: true },
+          { title: "补单测", goal: "补 RSS 单测", verify: "npm test exit 0", leaf: true },
+        ],
+      }),
+    ]);
+    const r = await run({ task: "重拆成功任务", type: "code", acceptance: "npm test exit 0" });
+    eq("B5 重拆成功: run done", r.status, "done");
+    eq("B5 重拆成功: planner 共 2 次（首规划 + 重拆一次）", stats.planner, 2);
+    check(
+      "B5 重拆成功: 重拆 prompt 要求可执行叶子",
+      prompts.planner[1].indexOf("请给出可执行叶子") >= 0,
+      (prompts.planner[1] || "").slice(0, 120)
+    );
+    eq("B5 重拆成功: 重拆后的叶子按路径 id 接回主树", r.plan.map((x) => x.id).join(","), "P1.1,P1.2");
+    eq("B5 重拆成功: 两个新叶子都执行", execIds.join(","), "P1.1,P1.2");
+    check("B5 重拆成功: 没有契约不足", r.contractGap === null, JSON.stringify(r.contractGap));
+    check(
+      "B5 重拆成功: step 记录重拆成功",
+      stepLabels(r).indexOf("重拆成功 P1") >= 0,
+      stepLabels(r).join(",")
+    );
+  }
+
+  // ---------- B5 集成：重拆仍占位 → run partial、占位叶子不执行 ----------
+
+  {
+    reset([
+      JSON.stringify({ leaf: true, goal: "...", verify: "..." }),
+      JSON.stringify({ leaf: true, goal: "占位", verify: "占位" }),
+    ]);
+    const r = await run({ task: "重拆仍占位任务", type: "code", acceptance: "npm test exit 0" });
+    eq("B5 仍占位: run partial", r.status, "partial");
+    eq("B5 仍占位: 只重拆一次（planner 共 2 次）", stats.planner, 2);
+    eq("B5 仍占位: 占位叶子没有被执行", stats.executor, 0);
+    eq("B5 仍占位: 占位叶子保持 pending", r.plan[0] && r.plan[0].status, "pending");
+    eq("B5 仍占位: 叶子标 contractGap", r.plan[0] && r.plan[0].contractGap, true);
+    const persisted = JSON.parse((await routeGet("/autoharness/api/state?run=" + r.runId)).body);
+    check(
+      "B5 仍占位: warning 含 contract-gap",
+      (persisted.warnings || []).some((w) => w.kind === "contract-gap"),
+      JSON.stringify((persisted.warnings || []).map((w) => w.kind))
+    );
+    check(
+      "B5 仍占位: warning 含重拆未解决",
+      (persisted.warnings || []).some((w) => w.kind === "contract-resplit"),
+      JSON.stringify((persisted.warnings || []).map((w) => w.kind))
+    );
+    check("B5 仍占位: step 记录契约不足", stepLabels(r).indexOf("契约不足") >= 0, stepLabels(r).join(","));
+    check(
+      "B5 仍占位: step 记录跳过占位叶子",
+      stepLabels(r).indexOf("跳过占位叶子") >= 0,
+      stepLabels(r).join(",")
+    );
+    eq("B5 仍占位: 落盘 plan 项带 contractGap", persisted.plan[0] && persisted.plan[0].contractGap, true);
+    check(
+      "B5 仍占位: 落盘 contractGap 类型 placeholder",
+      !!persisted.contractGap &&
+        persisted.contractGap.gaps[0] &&
+        persisted.contractGap.gaps[0].type === "placeholder",
+      JSON.stringify(persisted.contractGap && persisted.contractGap.gaps)
+    );
+
+    // resume 不重新规划、不执行占位叶子：仍然 partial，且不会把 run 弄成 error。
+    reset([]);
+    const resumed = await run({ resume: r.runId });
+    eq("B5 仍占位: resume 后仍 partial", resumed.status, "partial");
+    eq("B5 仍占位: resume 不重新规划", stats.planner, 0);
+    eq("B5 仍占位: resume 仍不执行占位叶子", stats.executor, 0);
+  }
+
+  // ---------- B5 集成：深度到限弱契约 → warning + 面板标记，仍执行 ----------
+
+  {
+    // 这个用例需要把深度上限调到 2：深度到限时 planner 不再被调用，节点被迫当叶子。
+    mod.apply(ctx, { autoResume: { maxRounds: 0 }, budget: { maxDepth: 2 } });
+    reset([
+      JSON.stringify({
+        leaf: false,
+        children: [{ title: "第一层", goal: "拆第一层", verify: "后续", leaf: false }],
+      }),
+      JSON.stringify({
+        leaf: false,
+        children: [{ title: "更细", goal: "继续拆", leaf: false }],
+      }),
+    ]);
+    const r = await run({ task: "深度弱契约任务", type: "code", acceptance: "" });
+    eq("B5 弱契约: 叶子仍执行（warning 不阻塞）", r.status, "done");
+    eq("B5 弱契约: 唯一叶子被执行", stats.executor, 1);
+    const persisted = JSON.parse((await routeGet("/autoharness/api/state?run=" + r.runId)).body);
+    check(
+      "B5 弱契约: warning 含 depth-leaf-weak",
+      (persisted.warnings || []).some((w) => w.kind === "depth-leaf-weak"),
+      JSON.stringify((persisted.warnings || []).map((w) => w.kind))
+    );
+    check(
+      "B5 弱契约: step 记录弱契约",
+      stepLabels(r).some((l) => /^弱契约 /.test(l)),
+      stepLabels(r).join(",")
+    );
+    eq("B5 弱契约: plan 项带 weakContract", r.plan[0] && r.plan[0].weakContract, true);
+    eq("B5 弱契约: 落盘 plan 项带 weakContract", persisted.plan[0] && persisted.plan[0].weakContract, true);
+  }
+
+  // ---------- B5 集成：占位叶子重拆时 planner 抛错 → 按契约不足处理，不 error ----------
+
+  {
+    reset([
+      JSON.stringify({ leaf: true, goal: "...", verify: "..." }),
+      () => {
+        throw new Error("planner boom");
+      },
+    ]);
+    const r = await run({ task: "重拆失败任务", type: "code", acceptance: "npm test exit 0" });
+    eq("B5 重拆抛错: run 不是 error", r.status, "partial");
+    check("B5 重拆抛错: 没有 run.error", !r.error, r.error || "");
+    const persisted = JSON.parse((await routeGet("/autoharness/api/state?run=" + r.runId)).body);
+    check(
+      "B5 重拆抛错: warning 含 contract-resplit",
+      (persisted.warnings || []).some((w) => w.kind === "contract-resplit"),
+      JSON.stringify((persisted.warnings || []).map((w) => w.kind))
+    );
+    eq("B5 重拆抛错: 占位叶子不执行", stats.executor, 0);
+  }
+} finally {
+  fs.rmSync(tempHome, { recursive: true, force: true });
+}
+
+const summary = failed ? failed + " 项失败" : "全部 " + passed + " 项通过";
+console.log("\n" + summary);
+process.exitCode = failed ? 1 : 0;

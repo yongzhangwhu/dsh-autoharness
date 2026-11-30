@@ -8,6 +8,36 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Parse failures are visible (B2).** When a planner reply cannot be parsed,
+  `parseNodePlanResult` reports `reason: "parse-error"`; the host records a
+  `parse-error` warning and a planner step, the leaf carries `degraded:
+  "parse-error"` (panel badge “解析失败降级”), and the plan gate treats it as a
+  contract gap, so the run can end `partial` instead of silently trusting the
+  fallback leaf.
+- **Configurable budget (B3).** `resolveBudgetLimits` resolves `maxCalls` /
+  `maxDepth` / `planBudget` / `maxLeaves` from plugin config, then
+  `~/.dsh/autoharness-config.json`, then `AH_MAX_CALLS` / `AH_MAX_DEPTH` /
+  `AH_PLAN_BUDGET` / `AH_MAX_LEAVES`, then defaults (90 / 5 / 36 / 27). Values
+  are clamped (calls 20–600, depth 2–8, `planBudget ≤ 0.5 × calls`, maxLeaves
+  1–400) and the effective values plus their sources are exposed through the
+  tool output, `/state`, the runs list and the panel.
+- **Adaptive per-leaf cost (B4).** The final leaf cap divides the remaining
+  budget by `clamp(ewmaCallsPerLeaf, 2, 8)` instead of a fixed 2. After every
+  leaf the actual call count is folded into `run.costModel`
+  (`ewmaCallsPerLeaf`, `samples`, `divisor`, `divisorSource`, α = 0.3); the
+  measured cap is exposed as `run.dynamicLeafCap` and the divisor source is
+  shown in the panel.
+- **Weak contracts and placeholder re-split (B5).** A node turned into a leaf
+  by the depth limit whose goal/verify has no executable command or checkable
+  artifact hint gets `weakContract` plus a `depth-leaf-weak` warning. Placeholder
+  leaves (`"..."`, empty, “占位”, TODO…) or parse-degraded leaves make the plan
+  gate retry the planner once with a “give me executable leaves” prompt; if they
+  are still placeholders the run is marked `contract-gap`, those leaves stay
+  `pending` and are not executed, and the run ends `partial`.
+- `test/plan-gate.mjs` and `test/budget-cost.mjs` cover the above; the panel
+  harness gained fixtures/assertions for the new badges, budget line and cost
+  divisor source.
+
 - **Leaf progress everywhere.** The task list, the home "recent tasks" cards and
   the task detail show `done/total leaves · percent`, a progress bar, the current
   leaf (display id), run duration, failed-leaf count and warning count.

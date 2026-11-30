@@ -199,8 +199,9 @@ run status    = done | partial（run 级不会标 fail）
 
 - 循环在宿主代码里（`index.js`），不靠模型自由发挥，是确定性的。
 - 每个角色都是**全新子代理**（`startActivation` + `delivery: "caller"`），上一轮的上下文不会污染下一轮。
-- 规划与执行共享 90 次子代理调用预算：规划最多 36 次（40%），最大深度 5，**规划期粗上限**为 `(90 - 36) / 2 = 27`。规划结束后再按实际调用数重算最终上限：`max(1, floor((90 - 规划调用数) / 2))`——`planCalls ≥ 1` 时最高 44（45 仅是 `planCalls = 0` 的理论值），所以规划只花 1 次时 28 个叶子可以一轮跑完。超过最终上限的叶子标 `overCap` 并保持 `pending`，**本轮不执行**，run 以 `partial` 结束并记 warning；`resume` 会使用新预算、清除 `overCap` 后执行它们。若执行阶段仍然耗尽预算，剩余的非超限叶子保留 `pending`，run 以 `partial` 结束并记 `execution-budget` warning，而不是整轮报错。已结束（done）的 run 在详情里保留历史告警，但列表角标只对非 done 显示。
+- 规划与执行默认共享 90 次子代理调用预算：规划最多 36 次（40%，且不超过 call 预算的一半），最大深度 5，**规划期粗上限**为 `(90 - 36) / 2 = 27`。预算可由插件 config / `~/.dsh/autoharness-config.json` / `AH_MAX_CALLS`、`AH_MAX_DEPTH`、`AH_PLAN_BUDGET`、`AH_MAX_LEAVES` 覆盖并钳制（calls 20–600、depth 2–8）。规划结束后按实际调用数与**每叶成本除数**重算最终上限：`max(1, floor((90 - 规划调用数) / divisor))`，`divisor = clamp(ewmaCallsPerLeaf, 2, 8)`（新 run 从 2 起步）——`planCalls ≥ 1` 时最高 44（45 仅是 `planCalls = 0` 的理论值），所以规划只花 1 次时 28 个叶子可以一轮跑完。每叶结束把实际 calls 折算进 `costModel`（含 `ewmaCallsPerLeaf`、样本数、除数来源），实测上限写入 `dynamicLeafCap`；工具输出、`/state` 与面板都显示当前生效值与除数来源。超过最终上限的叶子标 `overCap` 并保持 `pending`，**本轮不执行**，run 以 `partial` 结束并记 warning；`resume` 会使用新预算、清除 `overCap` 后执行它们。若执行阶段仍然耗尽预算，剩余的非超限叶子保留 `pending`，run 以 `partial` 结束并记 `execution-budget` warning，而不是整轮报错。已结束（done）的 run 在详情里保留历史告警，但列表角标只对非 done 显示。
 - planner 给多少子项就收多少：6 个就是 6 个；超过 8 个或叶子超上限只记 warning，多出的叶子带 `overCap` 保留 `pending`，不静默丢弃。
+- 契约可见性：planner 输出无法解析时记 `parse-error` warning + planner step，叶子标 `degraded`（面板显示「解析失败降级」），run 最多 `partial`；深度到限被迫当叶子且 goal/verify 缺少可执行命令或可核对产物迹象时标 `weakContract` 并记 `depth-leaf-weak`。plan gate 发现占位叶子（`...`、空、纯「占位」等）会先带提示重拆一次；仍占位则标契约不足、**本轮不执行这些占位叶子**，run 以 `partial` 结束。
 - 关键步骤都会写盘（包括每次 split），这也是 `resume` 能工作的原因；带 `phases[].increments` 的旧 run 会在续跑时迁移成叶子 children。
 
 数据模型、状态机与验证策略见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。

@@ -345,6 +345,35 @@ window.__ModuleLoader__.load({
         " · userCorrections " + (m.userCorrections || 0);
     }
 
+    // B3 / B4：当前生效预算 + 每叶成本除数（含除数来源）。旧 run 没有这两个字段时返回空串。
+    function budgetText(run) {
+      var b = run && run.budget;
+      if (!b || typeof b !== "object") return "";
+      var text = "预算 calls " + (b.maxCalls != null ? b.maxCalls : "—") +
+        " · depth " + (b.maxDepth != null ? b.maxDepth : "—") +
+        " · planBudget " + (b.planBudget != null ? b.planBudget : "—") +
+        " · maxLeaves " + (b.maxLeaves != null ? b.maxLeaves : "—");
+      var caps = [];
+      if (run.finalLeafCap != null) caps.push("最终上限 " + run.finalLeafCap);
+      if (run.dynamicLeafCap != null) caps.push("实测上限 " + run.dynamicLeafCap);
+      if (caps.length) text += " · " + caps.join(" · ");
+      var c = run.costModel;
+      if (c && c.divisor != null) {
+        text += " · 成本除数 " + c.divisor + "（" + (c.divisorSource || "default") + "）";
+        if (c.samples != null) text += " · 样本 " + c.samples;
+      }
+      return text;
+    }
+
+    // B2 / B5：叶子级诊断标记（解析失败降级 / 弱契约 / 契约不足未执行）。
+    function leafFlagText(x) {
+      if (!x || typeof x !== "object") return "";
+      if (x.degraded === "parse-error") return "解析失败降级";
+      if (x.contractGap) return "契约不足 · 未执行";
+      if (x.weakContract) return "弱契约";
+      return "";
+    }
+
     // run 是否还在跑：只有这三种状态值得继续 /state 轮询，其余（done / partial / paused /
     // error / interrupted）都是终态，轮询应当停下。
     function isLiveStatus(st) {
@@ -715,10 +744,14 @@ window.__ModuleLoader__.load({
         }
         rows.push(h("div", { key: "i-" + g.id, className: "tincs" }, g.items.map(function (x) {
           var st = stOf(x);
-          return h("div", { key: x.id, className: "trow" + (x.id === focusId ? " sel" : ""), role: "button", tabIndex: 0, "aria-label": "增量 " + x.id + " · " + (x.goal || ""), onClick: function () { setSel(sel === x.id ? null : x.id); }, onKeyDown: keyActivate(function () { setSel(sel === x.id ? null : x.id); }) },
+          var flag = leafFlagText(x);
+          return h("div", { key: x.id, className: "trow" + (x.id === focusId ? " sel" : ""), role: "button", tabIndex: 0, "aria-label": "增量 " + x.id + " · " + (x.goal || "") + (flag ? "（" + flag + "）" : ""), onClick: function () { setSel(sel === x.id ? null : x.id); }, onKeyDown: keyActivate(function () { setSel(sel === x.id ? null : x.id); }) },
             h("span", { className: "tdot", style: { background: stColor(st) } }),
             h("span", { className: "tid" }, x.id),
-            h("span", { className: "tgoal" }, x.goal || ""),
+            h("span", { className: "tgoal" }, x.goal || "",
+              flag
+                ? h("span", { className: "mono", style: { color: "var(--warn)", fontSize: 10.5, marginLeft: 6, whiteSpace: "nowrap" } }, "[" + flag + "]")
+                : null),
             h("span", { className: "tmeta" }, statusPill(st)));
         })));
       });
@@ -737,7 +770,10 @@ window.__ModuleLoader__.load({
           rows),
         focusItem
           ? h("div", { style: { marginTop: 8, padding: "8px 10px", background: "var(--secondary)", borderRadius: 8 } },
-              h("div", { style: { fontSize: 12, lineHeight: 1.6, wordBreak: "break-word" } }, focusItem.goal || ""),
+              h("div", { style: { fontSize: 12, lineHeight: 1.6, wordBreak: "break-word" } }, focusItem.goal || "",
+                leafFlagText(focusItem)
+                  ? h("span", { className: "mono", style: { color: "var(--warn)", fontSize: 11, marginLeft: 6 } }, "[" + leafFlagText(focusItem) + "]")
+                  : null),
               h("div", { className: "mono faint", style: { marginTop: 4, fontSize: 11.5, wordBreak: "break-word" } }, "验收：" + (focusItem.verify || "—")))
           : null);
     }
@@ -1056,6 +1092,11 @@ window.__ModuleLoader__.load({
       var metricsLine = metricStr
         ? h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 12, wordBreak: "break-word" } }, metricStr)
         : null;
+      // B3 / B4：当前生效预算 + 成本除数来源（与工具输出同源：run.budget / run.costModel）。
+      var budgetStr = budgetText(run);
+      var budgetLine = budgetStr
+        ? h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 12, wordBreak: "break-word" } }, budgetStr)
+        : null;
 
       var currentDisplay = displayLeafId(run, run.current);
       var currentLine = live && run.current
@@ -1145,6 +1186,7 @@ window.__ModuleLoader__.load({
           meta,
           usageLine,
           metricsLine,
+          budgetLine,
           currentLine,
           h("div", { style: { marginTop: 12 } },
             h("div", { className: "label", style: { marginBottom: 4 } }, "验收标准"),

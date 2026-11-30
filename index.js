@@ -11,15 +11,24 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  DEFAULT_VERIFY,
   normalizeNode,
   panelPhasesFromTree,
   planTree,
   refreshTree,
   flattenLeaves,
+  buildChildren,
+  findNodeById,
+  graftChildren,
+  isPlaceholderText,
+  parseNodePlanResult,
   rollup,
   previewIds,
   budgetPendingSummary,
 } from "./lib/plan-tree.mjs";
+
+// 占位符判定与计划树同源（lib/plan-tree.mjs），gate / 重拆 / 面板用同一套口径。
+export { isPlaceholderText };
 import { instantiate, listTemplates, TemplateError, TEMPLATE_IDS } from "./lib/templates.mjs";
 
 export const name = "dsh-autoharness";
@@ -149,12 +158,160 @@ export function resolveLeaseHeartbeatMs(config, env) {
   return Math.max(1000, Math.min(v, MAX_TOOL_TIMEOUT_MS));
 }
 
-// 预算只在这一处定义：规划最多用 40%，剩下的大致按每个叶子 2 次调用估算。
-// MAX_LEAVES 只是规划期粗上限；规划结束后用 applyFinalLeafCap 按实际 planCalls 重算最终上限。
-var MAX_CALLS = 90;
-var MAX_DEPTH = 5;
-var PLAN_BUDGET = Math.floor(MAX_CALLS * 0.4);
-var MAX_LEAVES = Math.floor((MAX_CALLS - PLAN_BUDGET) / 2);
+// ===================== B3：可配置预算 + B4：自适应每叶成本 =====================
+// 预算优先级：插件 config > ~/.dsh/autoharness-config.json > AH_* 环境变量 > 默认。
+// 默认值与历史行为一致（calls 90 / depth 5 / planBudget 36 / maxLeaves 27），
+// 升级后既有计划与测试期望不变。
+export var DEFAULT_BUDGET = { maxCalls: 90, maxDepth: 5 };
+
+function nestedGet(obj, dotted) {
+  if (!obj || typeof obj !== "object") return undefined;
+  var parts = String(dotted).split(".");
+  var cur = obj;
+  for (var i = 0; i < parts.length; i++) {
+    if (!cur || typeof cur !== "object") return undefined;
+    cur = cur[parts[i]];
+  }
+  return cur;
+}
+
+// 从一组来源里按优先级取第一个「正整数」值；无效值忽略、继续往下一级找。
+function pickLimit(config, cfg, env, keys, envKeys) {
+  var i;
+  for (i = 0; i < keys.length; i++) {
+    var raw = nestedGet(config, keys[i]);
+    var n = Number(raw);
+    if (Number.isInteger(n) && n >= 1) return { value: n, source: "config" };
+  }
+  for (i = 0; i < keys.length; i++) {
+    var rawCfg = nestedGet(cfg, keys[i]);
+    var nc = Number(rawCfg);
+    if (Number.isInteger(nc) && nc >= 1) return { value: nc, source: "file" };
+  }
+  for (i = 0; i < envKeys.length; i++) {
+    var ne = Number(env && env[envKeys[i]]);
+    if (Number.isInteger(ne) && ne >= 1) return { value: ne, source: "env" };
+  }
+  return { value: null, source: "default" };
+}
+
+function clampInt(v, min, max, dflt) {
+  if (v == null || v === "") return dflt;
+  var n = Number(v);
+  if (!Number.isInteger(n)) return dflt;
+  return Math.max(min, Math.min(n, max));
+}
+
+/**
+ * 解析当前生效的预算上限，并做钳制：
+ * - calls ∈ [20, 600]；depth ∈ [2, 8]；
+ * - planBudget 至少 1，且 ≤ 0.5 × calls；
+ * - maxLeaves 合理（1 ≤ maxLeaves ≤ 400，默认按剩余预算 / 2 估算）。
+ * 每项带 source（config / file / env / default），供工具、路由与面板显示当前生效值。
+ */
+export function resolveBudgetLimits(config, env) {
+  var cfg = readConfigFile(env);
+  var callsPick = pickLimit(config, cfg, env, ["maxCalls", "budget.maxCalls"], ["AH_MAX_CALLS"]);
+  var depthPick = pickLimit(config, cfg, env, ["maxDepth", "budget.maxDepth"], ["AH_MAX_DEPTH"]);
+  var maxCalls = clampInt(callsPick.value, 20, 600, DEFAULT_BUDGET.maxCalls);
+  var maxDepth = clampInt(depthPick.value, 2, 8, DEFAULT_BUDGET.maxDepth);
+
+  var planPick = pickLimit(config, cfg, env, ["planBudget", "budget.planBudget"], ["AH_PLAN_BUDGET"]);
+  var planDefault = Math.floor(maxCalls * 0.4);
+  var planHardCap = Math.max(1, Math.floor(maxCalls * 0.5));
+  var planBudget =
+    planPick.value == null
+      ? planDefault
+      : Math.max(1, Math.min(planPick.value, planHardCap));
+  // 默认值也要满足「≤ 0.5 × calls」（calls 很小时 40% 天然满足）。
+  planBudget = Math.max(1, Math.min(planBudget, planHardCap));
+
+  var leavesPick = pickLimit(config, cfg, env, ["maxLeaves", "budget.maxLeaves"], ["AH_MAX_LEAVES"]);
+  var leavesDefault = Math.max(1, Math.floor((maxCalls - planBudget) / 2));
+  var maxLeaves = clampInt(leavesPick.value, 1, 400, leavesDefault);
+
+  return {
+    maxCalls: maxCalls,
+    maxDepth: maxDepth,
+    planBudget: planBudget,
+    maxLeaves: maxLeaves,
+    sources: {
+      maxCalls: callsPick.source,
+      maxDepth: depthPick.source,
+      planBudget: planPick.value == null ? "default" : planPick.source,
+      maxLeaves: leavesPick.value == null ? "default" : leavesPick.source,
+    },
+  };
+}
+
+// B4：自适应每叶成本（EWMA）。除数 = clamp(ewmaCallsPerLeaf, 2, 8)，替代固定 2。
+// 模型按 run 落库（state.costModel）：每叶结束用实际 calls 更新，除数用于叶子上限公式
+// （applyFinalLeafCap / resolveLeafCap）；实测上限写入 run.dynamicLeafCap 供面板展示。
+// 不跨 run 复用历史值 —— 否则旧 run 的失败重试会改变新计划的叶子上限，计划就不可复现。
+export var EWMA_CALLS_PER_LEAF = 2;
+export var COST_EWMA_ALPHA = 0.3;
+
+export function clampCostDivisor(v) {
+  var n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return EWMA_CALLS_PER_LEAF;
+  return Math.min(8, Math.max(2, Math.round(n * 1000) / 1000));
+}
+
+export function createCostModel() {
+  return {
+    ewmaCallsPerLeaf: EWMA_CALLS_PER_LEAF,
+    samples: 0,
+    divisor: EWMA_CALLS_PER_LEAF,
+    // 除数来源：default-2（新 run 起步）或 ewma(<均值>)/<样本数>。
+    divisorSource: "default-2",
+  };
+}
+
+export function normalizeCostModel(raw) {
+  var base = createCostModel();
+  if (!raw || typeof raw !== "object") return base;
+  var ewma = Number(raw.ewmaCallsPerLeaf);
+  var samples = Number(raw.samples);
+  var divisor = clampCostDivisor(raw.divisor != null ? raw.divisor : ewma);
+  var ewmaOk = Number.isFinite(ewma) && ewma > 0;
+  return {
+    ewmaCallsPerLeaf: ewmaOk ? Math.round(ewma * 1000) / 1000 : base.ewmaCallsPerLeaf,
+    samples: Number.isFinite(samples) && samples >= 0 ? Math.floor(samples) : 0,
+    divisor: divisor,
+    divisorSource:
+      typeof raw.divisorSource === "string" && raw.divisorSource.trim()
+        ? raw.divisorSource.trim()
+        : divisor === EWMA_CALLS_PER_LEAF
+          ? "default-2"
+          : "ewma-" + divisor,
+  };
+}
+
+export function updateCostModel(model, leafCalls) {
+  var m = model && typeof model === "object" ? model : createCostModel();
+  var n = Number(leafCalls);
+  if (!Number.isFinite(n) || n < 0) n = 0;
+  var prev = Number(m.ewmaCallsPerLeaf);
+  if (!Number.isFinite(prev) || prev <= 0) prev = EWMA_CALLS_PER_LEAF;
+  var next = prev * (1 - COST_EWMA_ALPHA) + n * COST_EWMA_ALPHA;
+  var ewma = Math.round(next * 1000) / 1000;
+  m.ewmaCallsPerLeaf = ewma;
+  m.samples = (Number(m.samples) || 0) + 1;
+  m.divisor = clampCostDivisor(ewma);
+  m.divisorSource = "ewma(" + ewma + ")/" + m.samples;
+  return m;
+}
+
+// 叶子上限公式（B4）：floor((maxCalls - planCalls) / divisor)，divisor 来自
+// clamp(ewmaCallsPerLeaf, 2, 8)。单独导出，便于测试与面板复用同一口径。
+export function resolveLeafCap(maxCalls, planCalls, divisor) {
+  var calls =
+    Number.isFinite(Number(maxCalls)) && Number(maxCalls) > 0
+      ? Number(maxCalls)
+      : DEFAULT_BUDGET.maxCalls;
+  var used = Number.isFinite(Number(planCalls)) && Number(planCalls) >= 0 ? Number(planCalls) : 0;
+  return Math.max(1, Math.floor((calls - used) / clampCostDivisor(divisor)));
+}
 
 // P3：template / vars 的纯本地展开入口。工具 execute 与面板 /start（含 /start v2）共用这一处：
 // - 有 template：复用第 2 项加载器 lib/templates.mjs 的 instantiate（显式参数 > vars 同名字段 >
@@ -427,7 +584,16 @@ function syncPlanState(state) {
   refreshTree(state.tree);
   state.phases = panelPhasesFromTree(state.tree);
   state.plan = flattenLeaves(state.tree).map(function (leaf) {
-    return { id: leaf.id, goal: leaf.goal, verify: leaf.verify, status: leaf.status };
+    return {
+      id: leaf.id,
+      goal: leaf.goal,
+      verify: leaf.verify,
+      status: leaf.status,
+      // B2 / B5 诊断：面板据此显示「解析失败降级 / 弱契约 / 契约不足未执行」。
+      degraded: leaf.degraded || "",
+      weakContract: !!leaf.weakContract,
+      contractGap: !!leaf.contractGap,
+    };
   });
 }
 
@@ -590,18 +756,10 @@ function overCapPendingLeaves(root) {
 // ===================== 验收契约 / plan gate =====================
 // 只看「整体 acceptance 是否被计划覆盖」，不做语义改写。仅在 acceptance 明确有多项
 // （换行或分号分隔）时才做覆盖检查，避免把一句话验收误判成契约不足。
-var PLACEHOLDER_VALUES = /^(?:\.+|…+|一句话目标|可执行的验收方式|完成|做好|todo|tbd|n\/a|na)$/i;
 var REQ_STOPWORDS = new Set([
   "实现", "需要", "保持", "全部", "所有", "并且", "以及", "通过", "验收", "完成",
   "成功", "必须", "不要", "不得", "可以", "项目", "任务", "要求", "结果", "使用",
 ]);
-
-export function isPlaceholderText(s) {
-  var t = String(s == null ? "" : s).trim().replace(/\s+/g, " ");
-  if (!t) return true;
-  if (/^[.\u2026·…\s\-—_]+$/.test(t)) return true;
-  return PLACEHOLDER_VALUES.test(t);
-}
 
 function splitAcceptanceItems(acceptance) {
   return String(acceptance || "")
@@ -642,7 +800,8 @@ function requirementTokens(text) {
 
 /**
  * plan gate：检查计划是否覆盖整体 acceptance。
- * - 叶子 goal/verify 不能是省略号/模板占位符；
+ * - 叶子 goal/verify 不能是省略号/模板占位符（B5 契约不足）；
+ * - planner 输出解析失败降级的叶子（B2）视为契约不足；
  * - acceptance 有多项时，每一项至少有一个叶子的 goal/verify 命中关键词；
  * - 单句 acceptance 只做占位符检查（避免把一句话验收误判成覆盖不足）。
  * 返回 {ok, skipped, gaps, requirements}，由宿主决定「重拆或标契约不足」。
@@ -660,6 +819,9 @@ export function gatePlanContract(root, acceptance) {
     }
     if (isPlaceholderText(leaf.verify)) {
       gaps.push({ type: "placeholder", nodeId: leaf.id, field: "verify", value: leaf.verify });
+    }
+    if (leaf.degraded === "parse-error") {
+      gaps.push({ type: "parse-degraded", nodeId: leaf.id, reason: "parse-error" });
     }
   });
   var requirements = splitAcceptanceItems(acc);
@@ -699,6 +861,23 @@ export function gatePlanContract(root, acceptance) {
 function retryableLeaves(root) {
   return flattenLeaves(root).filter(function (leaf) {
     return leaf.status === "fail" || leaf.status === "pending";
+  });
+}
+
+// B5：需要重拆 / 标契约不足的叶子：占位 goal/verify，或 planner 解析失败降级。
+export function contractGapLeaves(root) {
+  return flattenLeaves(root).filter(function (leaf) {
+    return (
+      isPlaceholderText(leaf.goal) ||
+      isPlaceholderText(leaf.verify) ||
+      leaf.degraded === "parse-error"
+    );
+  });
+}
+
+function placeholderLeaves(root) {
+  return flattenLeaves(root).filter(function (leaf) {
+    return isPlaceholderText(leaf.goal) || isPlaceholderText(leaf.verify);
   });
 }
 
@@ -900,6 +1079,24 @@ export function renderRunOutput(_args, value) {
   (v.steps || []).forEach(function (s) {
     lines.push("[" + s.agent + "] " + s.label + " → " + s.status + (s.detail ? "：" + s.detail : ""));
   });
+  // B3 / B4：当前生效预算与成本除数（工具输出与面板同源，便于对账）。
+  if (v.budget) {
+    var budgetLine =
+      "预算：calls " +
+      v.budget.maxCalls +
+      " · depth " +
+      v.budget.maxDepth +
+      " · planBudget " +
+      v.budget.planBudget +
+      " · maxLeaves " +
+      v.budget.maxLeaves;
+    if (v.finalLeafCap != null) budgetLine += " · 最终上限 " + v.finalLeafCap;
+    if (v.dynamicLeafCap != null) budgetLine += " · 实测上限 " + v.dynamicLeafCap;
+    if (v.costModel && v.costModel.divisor != null) {
+      budgetLine += " · 成本除数 " + v.costModel.divisor + "（" + (v.costModel.divisorSource || "default") + "）";
+    }
+    lines.push(budgetLine);
+  }
   return [{ type: "text", text: lines.join("\n") }];
 }
 
@@ -917,10 +1114,12 @@ function displayCurrentId(run) {
   return current;
 }
 
-// 规划结束后按「剩余调用预算 / 每叶子约 2 次」算最终叶子上限。
+// 规划结束后按「剩余调用预算 / 每叶成本除数」算最终叶子上限。
 // planTree 传入的 maxLeaves 只是规划期粗上限；最终以这里为准（只放宽/收紧标记，不丢叶子）。
-function applyFinalLeafCap(root, planCalls) {
-  var cap = Math.max(1, Math.floor((MAX_CALLS - planCalls) / 2));
+// divisor 来自成本模型（B4）：clamp(ewmaCallsPerLeaf, 2, 8)，新 run 从 2 起步。
+function applyFinalLeafCap(root, planCalls, maxCalls, divisor) {
+  var d = clampCostDivisor(divisor);
+  var cap = resolveLeafCap(maxCalls, planCalls, d);
   var leaves = flattenLeaves(root);
   var over = [];
   leaves.forEach(function (leaf, i) {
@@ -934,7 +1133,7 @@ function applyFinalLeafCap(root, planCalls) {
       leaf.overCap = false;
     }
   });
-  return { cap: cap, over: over };
+  return { cap: cap, divisor: d, over: over };
 }
 
 export function apply(ctx, config) {
@@ -944,6 +1143,9 @@ export function apply(ctx, config) {
   var maxRunCalls = resolveMaxRunCalls(config, process.env);
   var autoResumeMaxRounds = resolveAutoResumeMaxRounds(config, process.env);
   var leaseTtlMs = resolveLeaseTtlMs(config, process.env);
+  // B3：单次执行预算（calls / depth / 规划预算 / 叶子上限）全部可配置并钳制；
+  // 工具、/state、列表路由与面板都从这里取「当前生效值」。
+  var budgetLimits = resolveBudgetLimits(config, process.env);
   // max 至少要能容下当前 TTL，否则新租约会被自己的旧租约判定误伤。
   var leaseMaxTtlMs = Math.max(resolveMaxLeaseTtlMs(config, process.env), leaseTtlMs);
   var leaseHeartbeatMs = resolveLeaseHeartbeatMs(config, process.env);
@@ -1056,6 +1258,11 @@ export function apply(ctx, config) {
             metrics: x.metrics || null,
             calls: usage ? usage.calls || 0 : 0,
             maxRunCalls: (usage && usage.maxRunCalls) || maxRunCalls,
+            // B3 / B4：当前生效预算与成本模型（列表面板显示除数来源）。
+            budget: x.budget || null,
+            costModel: x.costModel || null,
+            finalLeafCap: x.finalLeafCap != null ? x.finalLeafCap : null,
+            dynamicLeafCap: x.dynamicLeafCap != null ? x.dynamicLeafCap : null,
           };
         });
       json(res, 200, { runs: list });
@@ -1439,6 +1646,10 @@ export function apply(ctx, config) {
           warningCount: { type: "number" },
           usage: { type: "object" },
           metrics: { type: "object" },
+          budget: { type: "object" },
+          costModel: { type: "object" },
+          finalLeafCap: { type: "number" },
+          dynamicLeafCap: { type: "number" },
           acceptancePassed: { type: "boolean" },
           error: { type: "string" },
           stack: { type: "string" },
@@ -1500,6 +1711,16 @@ export function apply(ctx, config) {
         // 成本账本跨 resume 累计，不重置。
         state.usage = normalizeUsage(state.usage);
         state.usage.maxRunCalls = maxRunCalls;
+        // B3：resume 用当前生效预算（配置可能已改），并透出到工具/路由/面板。
+        state.budget = {
+          maxCalls: budgetLimits.maxCalls,
+          maxDepth: budgetLimits.maxDepth,
+          planBudget: budgetLimits.planBudget,
+          maxLeaves: budgetLimits.maxLeaves,
+          sources: budgetLimits.sources,
+        };
+        // B4：成本模型按 run 落库；resume 沿用上一段的 EWMA（不跨 run 复用）。
+        state.costModel = normalizeCostModel(state.costModel);
         state.autoResume = {
           rounds: 0,
           maxRounds: autoResumeMaxRounds,
@@ -1537,6 +1758,15 @@ export function apply(ctx, config) {
             maxRunCalls: maxRunCalls,
           },
           autoResume: { rounds: 0, maxRounds: autoResumeMaxRounds, totalRounds: 0 },
+          // B3 / B4：生效预算与成本模型随 run 落库，面板据此显示当前值与除数来源。
+          budget: {
+            maxCalls: budgetLimits.maxCalls,
+            maxDepth: budgetLimits.maxDepth,
+            planBudget: budgetLimits.planBudget,
+            maxLeaves: budgetLimits.maxLeaves,
+            sources: budgetLimits.sources,
+          },
+          costModel: createCostModel(),
           // K2 指标账本（终态时由 settleRunMetrics 汇总成 run.metrics）。
           resumes: 0,
           manualResumes: 0,
@@ -1616,7 +1846,7 @@ export function apply(ctx, config) {
       var taskCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : (state.cwd || undefined);
       if (taskCwd && !state.cwd) state.cwd = taskCwd;
       async function spawn(role, prompt) {
-        if (budget >= MAX_CALLS) {
+        if (budget >= budgetLimits.maxCalls) {
           var be = new Error("子代理调用预算耗尽（已跑 " + budget + " 次，约 " + state.steps.length + " 条记录）");
           be.code = "AH_BUDGET";
           throw be;
@@ -1721,80 +1951,121 @@ export function apply(ctx, config) {
                 "8. 不允许用省略号或模板占位符（如 goal/verify 写 \"...\"）作为叶子目标或验收。",
               ].join("\n");
             };
+            // 规划事件 → steps / warnings。B2/B5 的降级与弱契约都在这里可见。
+            // 重拆时复用同一处理器，但会过滤掉「split」以外会污染主树的半棵树回写。
+            function plannerEvent(ev) {
+              if (ev.event === "call") {
+                state.current = ev.node.id;
+              } else if (ev.event === "split") {
+                state.steps.push({
+                  agent: "planner",
+                  label: "拆解 " + ev.node.id,
+                  status: "done",
+                  detail: ev.count + " 个子节点（深度 " + ev.depth + "）",
+                });
+                // 规划中途也把半棵树落盘：中断后至少能看到已经拆到哪。
+                state.tree = ev.root;
+                saveRuns();
+              } else if (ev.event === "warning") {
+                state.steps.push({
+                  agent: "planner",
+                  label: "拆解告警 " + ev.node.id,
+                  status: "done",
+                  detail: "子节点 " + ev.count + " 个（>8），已全部保留",
+                });
+                addWarning(state, "many-children", "planner 给出 " + ev.count + " 个子节点（>8），按契约全部保留", {
+                  nodeId: ev.node.id,
+                  count: ev.count,
+                });
+              } else if (ev.event === "leafcap") {
+                state.steps.push({
+                  agent: "planner",
+                  label: "叶子超限 " + ev.node.id,
+                  status: "done",
+                  detail: "叶子 " + ev.leafCount + " 个 > 估算上限 " + ev.maxLeaves + "，多出的 " + ev.extra + " 个保留为 pending",
+                });
+                addWarning(
+                  state,
+                  "leaf-cap",
+                  "规划叶子数 " + ev.leafCount + " 超过执行预算估算上限 " + ev.maxLeaves + "；多出的叶子保留为 pending，不会静默丢弃",
+                  { nodeId: ev.node.id, leafCount: ev.leafCount, maxLeaves: ev.maxLeaves, extra: ev.extra }
+                );
+              } else if (ev.event === "limit") {
+                state.steps.push({
+                  agent: "planner",
+                  label: "到限 " + ev.node.id,
+                  status: "done",
+                  detail:
+                    ev.reason === "max-depth"
+                      ? "达到深度上限 " + budgetLimits.maxDepth + "，当前节点作为叶子"
+                      : ev.reason === "max-leaves"
+                        ? "叶子数达到估算上限 " + budgetLimits.maxLeaves + "，当前节点作为叶子"
+                        : "规划预算 " + budgetLimits.planBudget + " 用尽，当前节点作为叶子",
+                });
+              } else if (ev.event === "parse-error") {
+                // B2：解析失败不静默 —— warning + planner step + 叶子上带 degraded 标记，
+                // 面板显示「解析失败降级」，plan gate 视其为契约不足（run 最多 partial）。
+                addWarning(
+                  state,
+                  "parse-error",
+                  "planner 输出无法解析（reason: parse-error / " +
+                    (ev.detail || "unknown") +
+                    "），节点 " +
+                    ev.node.id +
+                    " 降级为叶子；本轮最多 partial",
+                  { nodeId: ev.node.id, reason: "parse-error", detail: ev.detail || "" }
+                );
+                state.steps.push({
+                  agent: "planner",
+                  label: "解析失败降级 " + ev.node.id,
+                  status: "done",
+                  detail: "planner 输出无法解析（reason: parse-error），节点降级为叶子；面板标记「解析失败降级」",
+                });
+              } else if (ev.event === "weak-contract") {
+                // B5：深度到限被迫当叶子，但 goal/verify 缺少可执行命令或可核对产物迹象。
+                addWarning(
+                  state,
+                  "depth-leaf-weak",
+                  "深度到限叶子 " + ev.node.id + " 的 goal/verify 缺少可执行命令或可核对产物迹象（weakContract）",
+                  { nodeId: ev.node.id, reason: "depth-leaf-weak", goal: ev.goal, verify: ev.verify }
+                );
+                state.steps.push({
+                  agent: "planner",
+                  label: "弱契约 " + ev.node.id,
+                  status: "done",
+                  detail: "深度到限叶子缺少可执行/可核对验收，已标 weakContract（仍会执行）",
+                });
+              } else if (ev.event === "wrap") {
+                state.steps.push({
+                  agent: "planner",
+                  label: "回退单阶段",
+                  status: "done",
+                  detail: "planner 未给出可拆子项，整体作为单个叶子",
+                });
+              }
+            }
             state.tree = await planTree({
               task: state.task,
               type: state.type,
               acceptance: state.acceptance,
-              maxDepth: MAX_DEPTH,
-              planBudget: PLAN_BUDGET,
-              maxLeaves: MAX_LEAVES,
+              maxDepth: budgetLimits.maxDepth,
+              planBudget: budgetLimits.planBudget,
+              maxLeaves: budgetLimits.maxLeaves,
               spawn: async function (role, prompt) {
                 var res = await spawn(role, prompt);
                 return extractText(res && res.output);
               },
               promptFor: plannerPrompt,
-              onStep: function (ev) {
-                if (ev.event === "call") {
-                  state.current = ev.node.id;
-                } else if (ev.event === "split") {
-                  state.steps.push({
-                    agent: "planner",
-                    label: "拆解 " + ev.node.id,
-                    status: "done",
-                    detail: ev.count + " 个子节点（深度 " + ev.depth + "）",
-                  });
-                  // 规划中途也把半棵树落盘：中断后至少能看到已经拆到哪。
-                  state.tree = ev.root;
-                  saveRuns();
-                } else if (ev.event === "warning") {
-                  state.steps.push({
-                    agent: "planner",
-                    label: "拆解告警 " + ev.node.id,
-                    status: "done",
-                    detail: "子节点 " + ev.count + " 个（>8），已全部保留",
-                  });
-                  addWarning(state, "many-children", "planner 给出 " + ev.count + " 个子节点（>8），按契约全部保留", {
-                    nodeId: ev.node.id,
-                    count: ev.count,
-                  });
-                } else if (ev.event === "leafcap") {
-                  state.steps.push({
-                    agent: "planner",
-                    label: "叶子超限 " + ev.node.id,
-                    status: "done",
-                    detail: "叶子 " + ev.leafCount + " 个 > 估算上限 " + ev.maxLeaves + "，多出的 " + ev.extra + " 个保留为 pending",
-                  });
-                  addWarning(
-                    state,
-                    "leaf-cap",
-                    "规划叶子数 " + ev.leafCount + " 超过执行预算估算上限 " + ev.maxLeaves + "；多出的叶子保留为 pending，不会静默丢弃",
-                    { nodeId: ev.node.id, leafCount: ev.leafCount, maxLeaves: ev.maxLeaves, extra: ev.extra }
-                  );
-                } else if (ev.event === "limit") {
-                  state.steps.push({
-                    agent: "planner",
-                    label: "到限 " + ev.node.id,
-                    status: "done",
-                    detail:
-                      ev.reason === "max-depth"
-                        ? "达到深度上限 " + MAX_DEPTH + "，当前节点作为叶子"
-                        : ev.reason === "max-leaves"
-                          ? "叶子数达到估算上限 " + MAX_LEAVES + "，当前节点作为叶子"
-                          : "规划预算 " + PLAN_BUDGET + " 用尽，当前节点作为叶子",
-                  });
-                } else if (ev.event === "wrap") {
-                  state.steps.push({
-                    agent: "planner",
-                    label: "回退单阶段",
-                    status: "done",
-                    detail: "planner 未给出可拆子项，整体作为单个叶子",
-                  });
-                }
-              },
+              onStep: plannerEvent,
             });
             state.planningComplete = true;
             // 最终叶子上限按实际规划调用数重算；粗上限只用于规划期停止下钻。
-            var finalCap = applyFinalLeafCap(state.tree, state.tree.planCalls || 0);
+            var finalCap = applyFinalLeafCap(
+              state.tree,
+              state.tree.planCalls || 0,
+              budgetLimits.maxCalls,
+              state.costModel ? state.costModel.divisor : EWMA_CALLS_PER_LEAF
+            );
             state.finalLeafCap = finalCap.cap;
             state.warnings = (state.warnings || []).filter(function (w) { return w.kind !== "leaf-cap"; });
             state.steps = (state.steps || []).filter(function (s) {
@@ -1830,37 +2101,298 @@ export function apply(ctx, config) {
           syncPlanState(state);
         }
         // plan gate：规划完成后、执行前检查计划是否覆盖整体 acceptance。
-        // 这里选择「标契约不足」而不是静默放行；最终 run 级验收仍会独立判断，
-        // 契约不足的 run 绝不可能被标成 done。
+        // B5：发现契约不足（占位叶子 / 解析失败降级）时先尝试重拆一次
+        // （重新调用 planner，要求给出可执行叶子）；仍不足才标契约不足，
+        // 占位叶子本轮不执行，run 最多 partial。
         if (state.tree && !state.contractGap) {
           var gate = gatePlanContract(state.tree, state.acceptance);
           if (!gate.ok) {
-            state.contractGap = {
-              gaps: gate.gaps.slice(0, 12),
-              gapCount: gate.gaps.length,
-              requirements: gate.requirements.length,
-              at: Date.now(),
-            };
-            var gapText =
-              gate.gaps[0] && gate.gaps[0].type === "uncovered"
-                ? "整体验收项未被任何叶子覆盖：" + gate.gaps[0].requirement
-                : gate.gaps[0]
-                  ? "叶子 " + (gate.gaps[0].nodeId || "?") + " 的 " + (gate.gaps[0].field || "验收") + " 是占位符"
-                  : "计划与整体验收不一致";
-            addWarning(state, "contract-gap", "计划契约不足：" + gapText, {
-              gapCount: gate.gaps.length,
-              gaps: gate.gaps.slice(0, 5),
-            });
-            state.steps.push({
-              agent: "planner",
-              label: "契约不足",
-              status: "fail",
-              detail: gapText + "（run 最多只能 partial）",
-            });
+            var contractLeaves = contractGapLeaves(state.tree);
+            if (contractLeaves.length && !state.contractResplit) {
+              state.contractResplit = {
+                attempted: 1,
+                at: Date.now(),
+                leaves: contractLeaves.slice(0, 10).map(function (leaf) { return leaf.id; }),
+                resolved: false,
+              };
+              state.steps.push({
+                agent: "planner",
+                label: "重拆契约不足叶子",
+                status: "done",
+                detail:
+                  "占位/解析失败叶子 " +
+                  contractLeaves.length +
+                  " 个：重新调用 planner，要求给出可执行叶子",
+              });
+              saveRuns();
+              await resplitContractLeaves(contractLeaves);
+              state.contractResplit.resolved = true;
+              syncPlanState(state);
+              saveRuns();
+              gate = gatePlanContract(state.tree, state.acceptance);
+            }
+            if (!gate.ok) {
+              state.contractGap = {
+                gaps: gate.gaps.slice(0, 12),
+                gapCount: gate.gaps.length,
+                requirements: gate.requirements.length,
+                at: Date.now(),
+              };
+              // 重拆后仍占位的叶子：标 contractGap，本轮不执行（executeNode 直接跳过）。
+              var unresolved = placeholderLeaves(state.tree);
+              unresolved.forEach(function (leaf) {
+                leaf.contractGap = true;
+                if (leaf.status !== "done" && leaf.status !== "fail") leaf.status = "pending";
+              });
+              var gapText =
+                gate.gaps[0] && gate.gaps[0].type === "uncovered"
+                  ? "整体验收项未被任何叶子覆盖：" + gate.gaps[0].requirement
+                  : gate.gaps[0] && gate.gaps[0].type === "parse-degraded"
+                    ? "叶子 " + (gate.gaps[0].nodeId || "?") + " 的 planner 输出解析失败（reason: parse-error），已降级为叶子"
+                    : gate.gaps[0]
+                      ? "叶子 " + (gate.gaps[0].nodeId || "?") + " 的 " + (gate.gaps[0].field || "验收") + " 是占位符"
+                      : "计划与整体验收不一致";
+              addWarning(state, "contract-gap", "计划契约不足：" + gapText, {
+                gapCount: gate.gaps.length,
+                gaps: gate.gaps.slice(0, 5),
+                resplitAttempted: !!(state.contractResplit && state.contractResplit.attempted),
+                unresolvedLeaves: unresolved.map(function (leaf) { return leaf.id; }).slice(0, 10),
+              });
+              state.steps.push({
+                agent: "planner",
+                label: "契约不足",
+                status: "fail",
+                detail: gapText + "（run 最多只能 partial）",
+              });
+              if (unresolved.length) {
+                state.steps.push({
+                  agent: "planner",
+                  label: "跳过占位叶子",
+                  status: "done",
+                  detail:
+                    previewIds(unresolved.map(function (leaf) { return leaf.id; }), 10).text +
+                    " 本轮不执行（重拆后仍为占位/空泛契约）",
+                });
+              }
+            } else {
+              state.contractGap = null;
+            }
           } else {
             state.contractGap = null;
           }
         }
+        // B5：重拆契约不足的叶子。成功则把子树接回原位置（id 重写成路径式）；
+        // 仍占位 / 解析失败就留给 plan gate 标契约不足。重拆失败（planner 抛错、
+        // 预算耗尽、输出不可解析）一律按「仍契约不足」处理，绝不让 run 变 error。
+        function noteSubPlannerEvent(ev) {
+          if (ev.event === "parse-error") {
+            addWarning(
+              state,
+              "parse-error",
+              "重拆时 planner 输出无法解析（reason: parse-error），节点 " + ev.node.id + " 降级为叶子",
+              { nodeId: ev.node.id, reason: "parse-error", detail: ev.detail || "", phase: "contract-resplit" }
+            );
+            state.steps.push({
+              agent: "planner",
+              label: "重拆解析失败 " + ev.node.id,
+              status: "fail",
+              detail: "重拆时 planner 输出无法解析（reason: parse-error）",
+            });
+          } else if (ev.event === "weak-contract") {
+            addWarning(
+              state,
+              "depth-leaf-weak",
+              "重拆中深度到限叶子 " + ev.node.id + " 的 goal/verify 缺少可执行/可核对迹象（weakContract）",
+              { nodeId: ev.node.id, reason: "depth-leaf-weak" }
+            );
+          } else if (ev.event === "leafcap") {
+            addWarning(
+              state,
+              "leaf-cap",
+              "重拆产生的叶子数 " + ev.leafCount + " 超过上限 " + ev.maxLeaves + "，多出的保留 pending",
+              { nodeId: ev.node.id, leafCount: ev.leafCount, maxLeaves: ev.maxLeaves }
+            );
+          }
+        }
+
+        async function resplitContractLeaves(leaves) {
+          var limit = Math.min(leaves.length, 5);
+          for (var ri = 0; ri < limit; ri++) {
+            var snapshot = leaves[ri];
+            var leaf = findNodeById(state.tree, snapshot.id);
+            if (!leaf || !leaf.leaf) continue;
+            if (budget >= budgetLimits.maxCalls || state.usage.calls >= maxRunCalls) {
+              addWarning(state, "contract-resplit", "重拆前调用预算已用尽：" + leaf.id + " 保持契约不足", {
+                nodeId: leaf.id,
+                phase: "contract-resplit",
+              });
+              break;
+            }
+            var rePrompt = [
+              "你是 AutoHarness 的递归 planner。上一次计划在这个位置给出了不可执行的叶子（占位或输出无法解析），请重新拆一次。",
+              "",
+              "【整体任务】" + truncate(state.task, 1200),
+              "【类型】" + state.type,
+              "【整体验收（原文，不得截断或改写）】" + (state.acceptance || "（未给出，按需求合理推断）"),
+              "【需要重拆的叶子 " + leaf.id + "】" + leaf.goal,
+              "【它的验收】" + (leaf.verify || "（未给出）"),
+              "【上一次的问题】" +
+                (leaf.degraded === "parse-error"
+                  ? "planner 输出无法解析（parse-error）"
+                  : "goal/verify 是占位符或空泛描述"),
+              "",
+              "【必须做到的】",
+              "1. 请给出可执行叶子：goal 是具体的产物/改动；verify 必须含可执行命令或可核对产物（命令、断言、文件路径、检查点、证据清单）。",
+              "2. 只输出一个 JSON 对象，二选一：",
+              '   - 一次可完成：{"leaf": true, "goal": "...", "verify": "..."}',
+              '   - 仍需拆：{"leaf": false, "children": [{"title": "...", "goal": "...", "verify": "...", "leaf": true}, ...]}',
+              '3. 不允许使用省略号或占位符（"..."、"完成 XX"、"做好 XX"）。',
+              "4. 子项合起来要覆盖这个叶子的目标与验收，不要重复父节点目标。",
+            ].join("\n");
+            var text;
+            try {
+              var reRes = await spawn("planner", rePrompt);
+              text = extractText(reRes && reRes.output);
+            } catch (e) {
+              if (isBudgetError(e)) {
+                addWarning(state, "contract-resplit", "重拆 " + leaf.id + " 时调用预算耗尽；按契约不足处理", {
+                  nodeId: leaf.id,
+                  phase: "contract-resplit",
+                });
+                break;
+              }
+              addWarning(state, "contract-resplit", "重拆 " + leaf.id + " 失败：" + errText(e) + "；按契约不足处理", {
+                nodeId: leaf.id,
+                phase: "contract-resplit",
+              });
+              state.steps.push({
+                agent: "planner",
+                label: "重拆失败 " + leaf.id,
+                status: "fail",
+                detail: truncate(errText(e), 140),
+              });
+              continue;
+            }
+            var reParsed = parseNodePlanResult(text);
+            if (!reParsed.ok) {
+              addWarning(
+                state,
+                "contract-resplit",
+                "重拆 " + leaf.id + " 的输出仍无法解析（parse-error）；按契约不足处理",
+                { nodeId: leaf.id, reason: "parse-error", phase: "contract-resplit" }
+              );
+              state.steps.push({
+                agent: "planner",
+                label: "重拆失败 " + leaf.id,
+                status: "fail",
+                detail: "planner 输出仍无法解析（reason: parse-error）",
+              });
+              continue;
+            }
+            if (reParsed.plan.leaf === true) {
+              var nextGoal = reParsed.plan.goal || "";
+              var nextVerify = reParsed.plan.verify || "";
+              if (!nextGoal || isPlaceholderText(nextGoal) || isPlaceholderText(nextVerify)) {
+                addWarning(state, "contract-resplit", "重拆 " + leaf.id + " 仍返回占位叶子；按契约不足处理", {
+                  nodeId: leaf.id,
+                  goal: nextGoal,
+                  verify: nextVerify,
+                  phase: "contract-resplit",
+                });
+                state.steps.push({
+                  agent: "planner",
+                  label: "重拆仍占位 " + leaf.id,
+                  status: "fail",
+                  detail: "重拆后的 goal/verify 仍是占位符",
+                });
+                continue;
+              }
+              leaf.goal = nextGoal;
+              leaf.title = nextGoal;
+              leaf.verify = nextVerify;
+              leaf.degraded = "";
+              leaf.weakContract = false;
+              state.steps.push({
+                agent: "planner",
+                label: "重拆成功 " + leaf.id,
+                status: "done",
+                detail: "更新叶子契约（仍是单个可执行叶子）",
+              });
+              continue;
+            }
+            if (!Array.isArray(reParsed.plan.children) || !reParsed.plan.children.length) {
+              state.steps.push({
+                agent: "planner",
+                label: "重拆失败 " + leaf.id,
+                status: "fail",
+                detail: "planner 没有给出可拆子项",
+              });
+              continue;
+            }
+            // 重拆返回的是子项清单：先按路径 id 建子节点；其中仍标 leaf:false 的
+            // 再递归展开一次（预算不足时把它当叶子保留，不丢内容）。
+            async function expandReSplitChildren(target, specs) {
+              var kids = buildChildren(target, specs);
+              target.leaf = false;
+              target.children = kids;
+              target.increments = [];
+              for (var ki = 0; ki < kids.length; ki++) {
+                var kid = kids[ki];
+                if (kid.leaf) {
+                  if (!kid.verify) kid.verify = DEFAULT_VERIFY;
+                  continue;
+                }
+                if (budget >= budgetLimits.maxCalls || state.usage.calls >= maxRunCalls) {
+                  kid.leaf = true;
+                  if (!kid.verify) kid.verify = DEFAULT_VERIFY;
+                  continue;
+                }
+                var sub = await planTree({
+                  task: kid.goal,
+                  type: state.type,
+                  acceptance: kid.verify,
+                  maxDepth: Math.max(
+                    1,
+                    budgetLimits.maxDepth - String(kid.id || "P1").split(".").length
+                  ),
+                  planBudget: Math.max(
+                    1,
+                    Math.min(8, budgetLimits.planBudget - (state.tree.planCalls || 0))
+                  ),
+                  maxLeaves: Math.min(10, budgetLimits.maxLeaves),
+                  spawn: async function (role, prompt) {
+                    var r = await spawn(role, prompt);
+                    return extractText(r && r.output);
+                  },
+                  promptFor: plannerPrompt,
+                  onStep: noteSubPlannerEvent,
+                });
+                if (sub && Array.isArray(sub.children) && sub.children.length) {
+                  graftChildren(kid, sub.children);
+                } else {
+                  kid.leaf = true;
+                  if (!kid.verify) kid.verify = DEFAULT_VERIFY;
+                }
+              }
+              return kids;
+            }
+
+            var directKids = await expandReSplitChildren(leaf, reParsed.plan.children);
+            if (!directKids.length) continue;
+            graftChildren(leaf, directKids);
+            leaf.status = "pending";
+            state.steps.push({
+              agent: "planner",
+              label: "重拆成功 " + leaf.id,
+              status: "done",
+              detail: "重拆为 " + flattenLeaves(leaf).length + " 个可执行叶子（路径 id 已重写）",
+            });
+            syncPlanState(state);
+            saveRuns();
+          }
+          state.current = null;
+        }
+
         state.phases = panelPhasesFromTree(state.tree);
         state.phase = "executing";
         state.status = "executing";
@@ -1874,6 +2406,8 @@ export function apply(ctx, config) {
           var attempts = 0;
           var passed = false;
           var feedback = "";
+          // B4：记录这个叶子实际消耗的子代理调用数，结束时更新 EWMA 成本模型。
+          var leafCallsBefore = budget;
           leaf.status = "running";
           while (!passed && attempts < maxAttempts) {
             attempts++;
@@ -1947,6 +2481,21 @@ export function apply(ctx, config) {
           if (!passed) {
             state.steps.push({ agent: "verifier", label: "放弃 " + leaf.id, status: "fail", detail: maxAttempts + " 次尝试未通过" });
           }
+          // B4：每叶结束按实际 calls 更新 EWMA；除数 = clamp(ewma, 2, 8)，
+          // 落库 costModel（含样本数与除数来源），并重算「按实测成本还能跑多少叶子」
+          // 写入 dynamicLeafCap 供面板展示。注意：不中途取消已排队的 pending 叶子 ——
+          // 单次执行预算内的叶子仍按规划顺序执行，避免把已经计划好的工作丢掉。
+          var leafCalls = Math.max(0, budget - leafCallsBefore);
+          var prevDivisor = state.costModel ? state.costModel.divisor : EWMA_CALLS_PER_LEAF;
+          state.costModel = updateCostModel(state.costModel || createCostModel(), leafCalls);
+          state.dynamicLeafCap = resolveLeafCap(
+            budgetLimits.maxCalls,
+            state.tree.planCalls || 0,
+            state.costModel.divisor
+          );
+          if (state.costModel.divisor !== prevDivisor) {
+            state.costModel.divisorChangedAt = Date.now();
+          }
           saveRuns();
           return passed;
         }
@@ -1957,6 +2506,20 @@ export function apply(ctx, config) {
           if (!node) return false;
           if (node.status === "done") return true;
           if (node.leaf) {
+            // B5：重拆后仍是占位的叶子本轮不执行（run 最多 partial），resume 时若
+            // 契约已被修好（contractGap 清除）才继续跑。
+            if (node.contractGap) {
+              if (!state.contractSkippedShown) {
+                state.contractSkippedShown = true;
+                addWarning(state, "contract-gap-skipped", "契约不足的叶子本轮不执行：占位/空泛契约无法验收", {
+                  leaves: flattenLeaves(state.tree)
+                    .filter(function (leaf) { return leaf.contractGap; })
+                    .map(function (leaf) { return leaf.id; })
+                    .slice(0, 10),
+                });
+              }
+              return false;
+            }
             // 规划期超叶子估算上限的叶子本轮不执行；resume 清掉 overCap 后再跑。
             if (node.overCap && node.status === "pending") return false;
             state.current = node.id;
@@ -1998,14 +2561,14 @@ export function apply(ctx, config) {
               "execution-budget",
               (hardCap
                 ? "run 累计调用达到硬上限（" + state.usage.calls + " / " + maxRunCalls + "）："
-                : "子代理调用预算耗尽（" + budget + " / " + MAX_CALLS + "）：") +
+                : "子代理调用预算耗尽（" + budget + " / " + budgetLimits.maxCalls + "）：") +
                 budgetPending.pending +
                 " 个叶子保留为 pending" +
                 (budgetPending.overCap ? "（另有 " + budgetPending.overCap + " 个超限叶子 pending，见 leaf-cap-skipped）" : "") +
                 "，可 resume 继续",
               {
                 totalCalls: budget,
-                maxCalls: MAX_CALLS,
+                maxCalls: budgetLimits.maxCalls,
                 runCalls: state.usage.calls,
                 maxRunCalls: maxRunCalls,
                 hardCap: hardCap,
@@ -2019,7 +2582,7 @@ export function apply(ctx, config) {
               status: "fail",
               detail: hardCap
                 ? "run 累计 " + state.usage.calls + " / " + maxRunCalls + " 次；剩余叶子标 pending，可 resume 继续"
-                : "已跑 " + budget + " / " + MAX_CALLS + " 次；剩余叶子标 pending，可 resume 继续",
+                : "已跑 " + budget + " / " + budgetLimits.maxCalls + " 次；剩余叶子标 pending，可 resume 继续",
             });
           }
           syncPlanState(state);
@@ -2031,7 +2594,7 @@ export function apply(ctx, config) {
         async function runAcceptance() {
           var acceptance = String(state.acceptance || "").trim();
           if (!acceptance) return { passed: true, skipped: true, reason: "no-acceptance" };
-          if (budget >= MAX_CALLS || state.usage.calls >= maxRunCalls) {
+          if (budget >= budgetLimits.maxCalls || state.usage.calls >= maxRunCalls) {
             addWarning(state, "run-acceptance-skipped", "调用预算已耗尽，未能执行 run 级整体验收；本轮最多 partial", {
               runCalls: state.usage.calls,
               maxRunCalls: maxRunCalls,
@@ -2121,7 +2684,7 @@ export function apply(ctx, config) {
           state.tree.status !== "done"
         ) {
           var retry = retryableLeaves(state.tree);
-          if (!retry.length || budget >= MAX_CALLS || state.usage.calls >= maxRunCalls) break;
+          if (!retry.length || budget >= budgetLimits.maxCalls || state.usage.calls >= maxRunCalls) break;
           autoRounds++;
           clearOverCap(state.tree);
           state.autoResume = {
@@ -2196,6 +2759,10 @@ export function apply(ctx, config) {
           warningCount: (state.warnings || []).length,
           usage: state.usage,
           metrics: state.metrics,
+          budget: state.budget,
+          costModel: state.costModel,
+          finalLeafCap: state.finalLeafCap,
+          dynamicLeafCap: state.dynamicLeafCap,
           acceptancePassed: acceptanceResult.passed,
           autoResume: state.autoResume,
           contractGap: state.contractGap || null,
@@ -2278,9 +2845,10 @@ export function apply(ctx, config) {
           "验收契约：planner 与 verifier 使用同一份完整 acceptance，不截断不改写；规划完成后 plan gate 检查叶子是否覆盖整体验收，不覆盖标『契约不足』；所有叶子结束后再跑一次 run 级整体验收，不达标 run=partial，绝不因叶子全 done 就直接 done。",
           "状态口径：节点有 done / partial / fail / pending；run 级只有 done / partial（全失败或预算耗尽也是 partial），不会把整轮 run 标成 fail；预算耗尽时剩余叶子保留为 pending 并记 warning。",
           "上下文最小化：planner 每次只看整体任务 + 当前节点；executor/verifier 只看叶子目标与验收（verifier 另带整体 acceptance 原文），不传整棵计划树。",
-          "成本：run.usage 记录 calls / byRole / elapsedMs，跨 resume 累计不重置；单次执行预算 90 次，run 累计硬上限 maxRunCalls（默认 180，可配置），超限停止并 run=partial + warning。工具输出与面板都显示 usage 和上限。",
+          "成本：run.usage 记录 calls / byRole / elapsedMs，跨 resume 累计不重置；单次执行预算可配置（config.maxCalls / maxDepth / planBudget / maxLeaves > 配置文件 > AH_MAX_CALLS 等环境变量，calls 钳制在 20-600、depth 在 2-8），run 累计硬上限 maxRunCalls（默认 180，可配置），超限停止并 run=partial + warning。工具输出、/state 与面板都显示当前生效预算。",
           "续跑：run 带执行租约 lease {owner, expiresAt}，同一 run 并发 resume 只有一个能执行，另一个得到 409；落盘先写临时文件再 rename，进程中断不会留下半个 JSON。partial 后自动 resume 失败/pending 叶子，最多 autoResume.maxRounds 轮（默认 2，设 0 关闭），受 maxRunCalls 约束，不重跑 done。",
-          "预算：单次执行总子代理调用 90 次，最大深度 5 层；规划最多用 40%（36 次），规划期粗上限约 27 个叶子。规划结束后按实际调用数重算最终上限 max(1, floor((90-规划调用数)/2))（planCalls ≥ 1 时最高 44；45 仅是 planCalls=0 的理论值），所以规划只花 1 次时 28 叶可以一轮跑完。到限时把当前节点当作叶子继续规划，不丢内容；planner 给多少子项就收多少，不截断（>8 个或叶子超最终上限都会记 warning）。超过最终上限的叶子标 overCap/ pending，本轮不执行，run 结束为 partial；resume 会重置单次预算、清除 overCap 后继续执行它们。",
+          "预算：单次执行总子代理调用默认 90 次、最大深度默认 5 层；规划最多用 40%，规划期粗上限默认约 27 个叶子。规划结束后按实际调用数与每叶成本除数重算最终上限：除数 = clamp(ewmaCallsPerLeaf, 2, 8)，每叶结束按实际 calls 更新 EWMA 并落库 costModel（含样本数与除数来源）；实测成本升高时执行中动态收紧上限，多出的叶子保持 pending。planner 给多少子项就收多少，不截断（>8 个或叶子超上限都会记 warning）。",
+          "契约：planner 输出无法解析时不静默当叶子 —— 记 warning + planner step、叶子标 degraded=parse-error（面板显示解析失败降级），run 最多 partial；深度到限被迫当叶子且 goal/verify 缺少可执行命令或可核对产物迹象时标 weakContract 并记 warning。plan gate 发现占位叶子（goal/verify 为 \"...\"、空、纯占位词）时先重拆一次（要求给出可执行叶子）；仍占位则标契约不足、本轮不执行这些占位叶子，run 最多 partial。",
           "支持 cwd 指定子代理工作目录（用于改造外部项目）；支持 resume 传已有 runId 续跑，跳过已完成子树，旧格式 run 会自动迁移后继续。",
           "何时用：任务复杂、可递归拆解、需要客观验收（跑测试、查产出）。何时不用：一句话能答完的、纯聊天、不需要验证的。",
         ].join("\n"),

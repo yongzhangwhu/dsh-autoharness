@@ -132,6 +132,28 @@ The repository ships the workflow poster at the top of this file; the panel itse
 
 Values are milliseconds and are clamped to Node's timer limit (~24.8 days). The timeout is read when the plugin loads, so reload the plugin after changing it. A call cut off by the deadline returns `TOOL_TIMEOUT`; the run keeps its persisted state, and `resume` skips completed leaves.
 
+## Budget and adaptive leaf cost
+
+Single-execution budget limits are configurable. Precedence is plugin config >
+`~/.dsh/autoharness-config.json` > environment variable > default:
+
+| Setting | Default | Config key(s) | Env var | Clamp |
+|---|---|---|---|---|
+| Calls per execution | `90` | `maxCalls` / `budget.maxCalls` | `AH_MAX_CALLS` | `20`–`600` |
+| Max plan depth | `5` | `maxDepth` / `budget.maxDepth` | `AH_MAX_DEPTH` | `2`–`8` |
+| Planning calls | `floor(calls × 0.4)` (36) | `planBudget` / `budget.planBudget` | `AH_PLAN_BUDGET` | `1`–`floor(calls × 0.5)` |
+| Planning leaf cap | `floor((calls − planBudget) / 2)` (27) | `maxLeaves` / `budget.maxLeaves` | `AH_MAX_LEAVES` | `1`–`400` |
+
+The effective values are written to `run.budget` and shown by the tool output, `/state`,
+the runs list route and the panel.
+
+The final leaf cap divides the remaining budget by an adaptive per-leaf cost divisor:
+`divisor = clamp(ewmaCallsPerLeaf, 2, 8)`. After every finished leaf the host folds its
+actual call count into `run.costModel` (`ewmaCallsPerLeaf`, `samples`, `divisor`,
+`divisorSource`) with an EWMA coefficient of `0.3`; the model is persisted with the run
+and the measured cap is exposed as `run.dynamicLeafCap`. The model is per run, so a new
+plan starts from the default divisor `2` and stays reproducible.
+
 ## Lease and concurrent resume
 
 Each run has a single writer: before executing, the host claims a short-lived
@@ -240,6 +262,8 @@ npm run preview   # render the detail page to test/out/run-detail.html
 | Test | Covers |
 |---|---|
 | `test/plan-tree.mjs` | Pure plan-tree logic with a scripted fake planner: parse aliases/fences/arrays, leaf-vs-split decision, depth/budget/leaf-cap stops, no truncation, id uniqueness, status rollup, legacy migration, panel view (no duplicated leaf id) |
+| `test/plan-gate.mjs` | B2/B5 contract visibility: `parseNodePlanResult` returns `reason: "parse-error"`, unparseable planner output degrades with a warning + step + `degraded` flag, depth-limited weak contracts (`weakContract` / `depth-leaf-weak`), plan gate placeholder / parse-degraded gaps, one re-split attempt, unresolved placeholder leaves are not executed and the run stays `partial` |
+| `test/budget-cost.mjs` | B3/B4 budget and cost model: config > file > env > default precedence, clamps (calls 20–600, depth 2–8, planBudget ≤ 0.5 × calls, maxLeaves), effective values in tool output / `/state` / list route / panel, EWMA per-leaf cost with divisor 2–8 persisted in `run.costModel`, final vs measured leaf caps |
 | `test/integration-recursive.mjs` | Real `autoharness_run` loop with fake subagents: recursive split → serial leaf execution, sibling failure does not block, rollup → run status, over-cap leaves skipped then completed on resume, execution-budget exhaustion keeps pending leaves, resume skips done, legacy migration, half-tree replanning, `syncPlanState` panel derivation |
 | `test/panel-harness.mjs` | Panel rendering and navigation with a minimal React shim + fake `fetch`: task list, done/running/error/interrupted/tree detail, no duplicate leaf row, polling does not overwrite the selected run, back navigation; empty-task / HTTP 409 / network error / waiting / auto-jump wizard states; two-step delete; loading and empty list placeholders; leaf progress fixtures (list + detail); polling stays active only for live runs |
 | `test/host-routes.mjs` | Host web routes with a temp `HOME` copy of the run file: route registration, list/detail, 404, startup `interrupted` marking, file left untouched elsewhere |

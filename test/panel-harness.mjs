@@ -292,6 +292,10 @@ function progressFixture(spec) {
       children: [],
       increments: [],
       deps: [],
+      // B2 / B5：契约诊断标记（解析失败降级 / 弱契约 / 契约不足）。
+      degraded: leaf.degraded || "",
+      weakContract: !!leaf.weakContract,
+      contractGap: !!leaf.contractGap,
     })),
   };
   const leaves = flattenLeaves(root);
@@ -310,7 +314,15 @@ function progressFixture(spec) {
     updatedAt: spec.createdAt + spec.durationMs,
     durationMs: spec.durationMs,
     current: spec.current || null,
-    plan: leaves.map((x) => ({ id: x.id, goal: x.goal, verify: x.verify, status: x.status })),
+    plan: leaves.map((x) => ({
+      id: x.id,
+      goal: x.goal,
+      verify: x.verify,
+      status: x.status,
+      degraded: x.degraded || "",
+      weakContract: !!x.weakContract,
+      contractGap: !!x.contractGap,
+    })),
     phases: panelPhasesFromTree(root),
     steps: spec.steps || [],
     warnings: spec.warnings || [],
@@ -451,6 +463,52 @@ const progressRunningFixture = progressFixture({
 const PROGRESS_FIXTURES = [progressDoneFixture, progressPartialFixture, progressRunningFixture];
 PROGRESS_FIXTURES.forEach((fx) => RUNS.push(fx.summary));
 
+// ---------- B2 / B5 / B3 / B4 面板夹具 ----------
+// 叶子带解析失败降级 / 弱契约 / 契约不足标记；run 带生效预算、成本模型与上限，
+// 用于断言面板详情能找到这些诊断信息和「除数来源」。
+const gateFlagFixture = progressFixture({
+  runId: "run-gate-flags-1",
+  task: "契约诊断与预算夹具任务",
+  status: "partial",
+  phase: "done",
+  createdAt: 1795938300000,
+  durationMs: 60000,
+  durationText: "1 分",
+  leaves: [
+    {
+      id: "P1",
+      goal: "解析失败的降级叶子",
+      verify: "待人工确认契约",
+      status: "pending",
+      degraded: "parse-error",
+    },
+    { id: "P2", goal: "...", verify: "...", status: "pending", contractGap: true },
+    { id: "P3", goal: "弱契约叶子", verify: "默认验收", status: "done", weakContract: true },
+  ],
+  steps: [
+    { agent: "planner", label: "解析失败降级 root", status: "done", detail: "reason: parse-error" },
+    { agent: "planner", label: "弱契约 P3", status: "done", detail: "深度到限" },
+  ],
+  warnings: [{ kind: "parse-error", message: "planner 输出无法解析" }],
+  usage: { calls: 3, byRole: { planner: 1 }, elapsedMs: 1000, maxRunCalls: 180 },
+});
+gateFlagFixture.run.budget = {
+  maxCalls: 40,
+  maxDepth: 3,
+  planBudget: 10,
+  maxLeaves: 8,
+  sources: { maxCalls: "config", maxDepth: "config", planBudget: "config", maxLeaves: "config" },
+};
+gateFlagFixture.run.costModel = {
+  ewmaCallsPerLeaf: 2,
+  samples: 2,
+  divisor: 2,
+  divisorSource: "ewma(2)/2",
+};
+gateFlagFixture.run.finalLeafCap = 19;
+gateFlagFixture.run.dynamicLeafCap = 19;
+RUNS.push(gateFlagFixture.summary);
+
 // ---------- P7 夹具：失败 / 部分完成 / 普通完成 ----------
 // 失败叶子的 id、原因、反思建议都用同一组常量，断言里逐字比较，避免「随便出现
 // 一个失败卡片」就算过。failureReasonOf 取最后一次失败的「验证 <id>」detail，
@@ -545,6 +603,7 @@ let stateMap = new Map([
   [treeLiveRun.runId, treeLiveRun],
   [runningRun.runId, runningRun],
   [partialWarnRun.runId, partialWarnRun],
+  [gateFlagFixture.run.runId, gateFlagFixture.run],
 ]);
 PROGRESS_FIXTURES.forEach((fx) => stateMap.set(fx.run.runId, fx.run));
 
@@ -1657,6 +1716,64 @@ async function main() {
         "before=" + pollsBefore + " after=" + pollsAfter);
       check(st + " 夹具：终态后没有活跃的 /state 轮询", timersBefore <= 1 && timersAfter <= 1,
         "选中时定时器=" + timersBefore + " 触发后=" + timersAfter + "（只剩列表刷新 1 个）");
+    }
+  }
+
+  // 7c) B2/B5/B3/B4：契约诊断标记（解析失败降级 / 弱契约 / 契约不足）+ 生效预算 +
+  //     成本除数来源，都在面板详情里可见。
+  {
+    resetPanel({
+      runs: [gateFlagFixture.summary],
+      state: new Map([[gateFlagFixture.run.runId, gateFlagFixture.run]]),
+    });
+    await settle();
+    const opened = await openRunDetail(gateFlagFixture.run.task);
+    check(
+      "B2/B5 夹具：能打开详情",
+      opened,
+      textOf(tree).replace(/\s+/g, " ").slice(0, 180)
+    );
+    if (opened) {
+      const planTab = buttonByText("计划");
+      if (planTab) {
+        planTab.props.onClick();
+        await settle();
+      }
+      const planText = textOf(tree);
+      check(
+        "B2 面板：叶子显示「解析失败降级」",
+        planText.indexOf("解析失败降级") >= 0,
+        planText.replace(/\s+/g, " ").slice(0, 240)
+      );
+      check(
+        "B5 面板：占位叶子显示「契约不足 · 未执行」",
+        planText.indexOf("契约不足 · 未执行") >= 0,
+        planText.replace(/\s+/g, " ").slice(0, 240)
+      );
+      check(
+        "B5 面板：深度到限叶子显示「弱契约」",
+        planText.indexOf("弱契约") >= 0,
+        planText.replace(/\s+/g, " ").slice(0, 240)
+      );
+
+      const demandTab = buttonByText("需求");
+      if (demandTab) {
+        demandTab.props.onClick();
+        await settle();
+      }
+      const demandText = textOf(tree);
+      check(
+        "B3 面板：详情显示生效预算",
+        demandText.indexOf("预算 calls 40 · depth 3 · planBudget 10 · maxLeaves 8") >= 0,
+        demandText.replace(/\s+/g, " ").slice(0, 300)
+      );
+      check(
+        "B4 面板：详情显示成本除数与来源",
+        demandText.indexOf("成本除数 2（ewma(2)/2）") >= 0 &&
+          demandText.indexOf("实测上限 19") >= 0 &&
+          demandText.indexOf("样本 2") >= 0,
+        demandText.replace(/\s+/g, " ").slice(0, 320)
+      );
     }
   }
 

@@ -205,11 +205,17 @@ Every role is a **fresh subagent** started with
 and awaited through `act.result`. Because `delivery` is `caller`, the loop owns the
 await and does not depend on parent-agent notifications.
 
-A run is limited to **90 subagent calls** (`MAX_CALLS`), shared by planning and execution.
-Planning may use at most **36** calls (40%) and stops at depth **5**; the planning-time
-coarse leaf cap is `(90 - 36) / 2 = 27`. After planning, the host recomputes the final
-cap as `max(1, floor((90 - planCalls) / 2))`, so a tree planned with 1 call can execute
-up to 44 leaves in one run (45 only when `planCalls = 0`). When the final cap is exceeded, the current node becomes a
+A run is limited to **90 subagent calls** by default (`resolveBudgetLimits`; plugin config,
+`~/.dsh/autoharness-config.json` and `AH_MAX_CALLS` / `AH_MAX_DEPTH` / `AH_PLAN_BUDGET` /
+`AH_MAX_LEAVES` override it, clamped to 20–600 calls and depth 2–8), shared by planning and
+execution. Planning may use at most **36** calls (40%, and never more than half of the
+call budget) and stops at depth **5**; the planning-time coarse leaf cap is
+`(90 - 36) / 2 = 27`. After planning, the host recomputes the final cap as
+`max(1, floor((90 - planCalls) / divisor))` where `divisor = clamp(ewmaCallsPerLeaf, 2, 8)`
+(a new run starts at 2, so a tree planned with 1 call can execute up to 44 leaves in one
+run). Every finished leaf folds its actual call count into `run.costModel`
+(`ewmaCallsPerLeaf`, `samples`, `divisor`, `divisorSource`; α = 0.3) and the measured cap
+is exposed as `run.dynamicLeafCap`. When the final cap is exceeded, the current node becomes a
 leaf (goal/verify preserved); leaves above the final cap get `overCap: true`, stay
 `pending`, and are skipped in this run (warning), so the run ends `partial`; `resume`
 gives a fresh budget and clears `overCap`. When the **execution** budget runs out mid-run,
