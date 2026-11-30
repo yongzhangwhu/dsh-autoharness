@@ -113,12 +113,39 @@ export function resolveAutoResumeMaxRounds(config, env) {
   return Math.max(0, Math.min(v, 10));
 }
 
+// 执行租约（H1）：短 TTL + 心跳续租，进程崩溃后最多一个 TTL 就能被接管。
+// 默认 120s；config.leaseTtlMs / 配置文件 / AH_LEASE_TTL_MS 可覆盖。
+var DEFAULT_LEASE_TTL_MS = 2 * 60 * 1000;
+// 旧租约判定上限：window（expiresAt - acquiredAt）超过它就当成旧格式租约。
+// 默认 600s；config.leaseMaxTtlMs / AH_LEASE_MAX_TTL_MS 可覆盖。
+var DEFAULT_MAX_LEASE_TTL_MS = 10 * 60 * 1000;
+// 心跳间隔：默认 30s；config.leaseHeartbeatMs / AH_LEASE_HEARTBEAT_MS 可覆盖。
+var DEFAULT_LEASE_HEARTBEAT_MS = 30 * 1000;
+
 export function resolveLeaseTtlMs(config, env) {
   var cfg = readConfigFile(env);
   var v = config && Number(config.leaseTtlMs);
   if (!Number.isInteger(v) || v <= 0) v = Number(cfg.leaseTtlMs);
   if (!Number.isInteger(v) || v <= 0) v = Number(env && env.AH_LEASE_TTL_MS);
-  if (!Number.isInteger(v) || v <= 0) v = 8 * 60 * 60 * 1000;
+  if (!Number.isInteger(v) || v <= 0) v = DEFAULT_LEASE_TTL_MS;
+  return Math.max(1000, Math.min(v, MAX_TOOL_TIMEOUT_MS));
+}
+
+export function resolveMaxLeaseTtlMs(config, env) {
+  var cfg = readConfigFile(env);
+  var v = config && Number(config.leaseMaxTtlMs);
+  if (!Number.isInteger(v) || v <= 0) v = Number(cfg.leaseMaxTtlMs);
+  if (!Number.isInteger(v) || v <= 0) v = Number(env && env.AH_LEASE_MAX_TTL_MS);
+  if (!Number.isInteger(v) || v <= 0) v = DEFAULT_MAX_LEASE_TTL_MS;
+  return Math.max(1000, Math.min(v, MAX_TOOL_TIMEOUT_MS));
+}
+
+export function resolveLeaseHeartbeatMs(config, env) {
+  var cfg = readConfigFile(env);
+  var v = config && Number(config.leaseHeartbeatMs);
+  if (!Number.isInteger(v) || v <= 0) v = Number(cfg.leaseHeartbeatMs);
+  if (!Number.isInteger(v) || v <= 0) v = Number(env && env.AH_LEASE_HEARTBEAT_MS);
+  if (!Number.isInteger(v) || v <= 0) v = DEFAULT_LEASE_HEARTBEAT_MS;
   return Math.max(1000, Math.min(v, MAX_TOOL_TIMEOUT_MS));
 }
 
@@ -177,7 +204,7 @@ function store() {
   return globalThis[STORE_KEY];
 }
 
-function loadRuns() {
+function loadRuns(maxLeaseTtlMs) {
   try {
     var raw = fs.readFileSync(RUNS_FILE, "utf8");
     var arr = JSON.parse(raw);
@@ -191,24 +218,30 @@ function loadRuns() {
   } catch (e) {
     /* 无文件或损坏：忽略 */
   }
-  markInterrupted();
+  markInterrupted(maxLeaseTtlMs);
 }
 
 // 插件启动时，磁盘上还停在 planning / executing 的 run 一定是上次进程中断留下的
 // （这个进程里还没有任何 run 在跑）。标成 interrupted，面板上就不会一直显示「执行中」。
-function markInterrupted() {
+// 租约只清「旧格式」：window > maxLeaseTtlMs（默认 10 分钟）的老租约（历史版本 TTL
+// 默认 8 小时）清成 null；新版短租约（window <= max）保留，避免冷启动误伤。
+function markInterrupted(maxLeaseTtlMs) {
   var s = store();
   var changed = 0;
   s.runs.forEach(function (r) {
     if (!r) return;
+    var dirty = false;
+    if (r.lease && leaseIsLegacy(r.lease, maxLeaseTtlMs)) {
+      r.lease = null;
+      dirty = true;
+    }
     if (r.status === "planning" || r.status === "executing") {
       r.status = "interrupted";
       r.error = r.error || "任务在 DSH 重启前未完成（执行进程已中断）";
       r.interruptedAt = Date.now();
-      // 进程重启后不可能还有执行者：清掉租约，允许用户立即 resume。
-      r.lease = null;
-      changed++;
+      dirty = true;
     }
+    if (dirty) changed++;
   });
   if (changed) {
     try {
@@ -669,16 +702,78 @@ function retryableLeaves(root) {
   });
 }
 
-function leaseIsActive(run) {
-  if (!run || !run.lease || !run.lease.owner) return false;
-  if (Number(run.lease.expiresAt) <= Date.now()) return false;
-  return run.status === "planning" || run.status === "executing" || run.status === "running";
+// 租约 window = expiresAt - acquiredAt。字段缺失 / 非数字时返回 Infinity，
+// 这样 leaseIsLegacy 会把无法判断的租约当成旧租约（宁可清掉重新拿，也不误信）。
+export function leaseWindowMs(lease) {
+  if (!lease || typeof lease !== "object") return 0;
+  var acquiredAt = Number(lease.acquiredAt);
+  var expiresAt = Number(lease.expiresAt);
+  if (!Number.isFinite(acquiredAt) || !Number.isFinite(expiresAt)) return Infinity;
+  return expiresAt - acquiredAt;
 }
 
-function acquireLease(run, owner, ttlMs) {
-  if (leaseIsActive(run)) return false;
-  run.lease = { owner: owner, expiresAt: Date.now() + ttlMs, acquiredAt: Date.now() };
-  return true;
+// 旧租约：window 超过 maxMs，或 window 非有限数（老格式 / 字段损坏）。
+// 新版租约是短 TTL（默认 2 分钟），window 必然 <= maxLeaseTtlMs（默认 10 分钟）。
+export function leaseIsLegacy(lease, maxMs) {
+  if (!lease || typeof lease !== "object") return false;
+  var max = Number(maxMs);
+  if (!Number.isFinite(max) || max <= 0) max = DEFAULT_MAX_LEASE_TTL_MS;
+  var windowMs = leaseWindowMs(lease);
+  return !Number.isFinite(windowMs) || windowMs > max;
+}
+
+function positiveMs(v) {
+  var n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+// 单一租约仲裁：工具 execute、工具 resume、HTTP resume 都走这里。
+// 无租约 / 已过期 / 旧租约 / force → 写入新租约并返回 ok:true；
+// 活跃且有效的租约 → ok:false，调用方返回 409，不改任何状态。
+// 返回 takeover 表示这次是否从别人（或旧版本）手里接管。
+export function claimLease(run, owner, opts) {
+  var o = opts && typeof opts === "object" ? opts : {};
+  if (!run || typeof run !== "object" || !owner) {
+    return { ok: false, takeover: false, reason: "invalid", lease: null };
+  }
+  var maxMs = positiveMs(o.maxMs) || DEFAULT_MAX_LEASE_TTL_MS;
+  var ttlMs = positiveMs(o.ttlMs) || DEFAULT_LEASE_TTL_MS;
+  // 新租约的 window 不能超过 max，否则下一次冷启动会被当成旧租约清掉。
+  if (ttlMs > maxMs) ttlMs = maxMs;
+  var now = Date.now();
+  var current = run.lease && typeof run.lease === "object" ? run.lease : null;
+  var hasOwner = !!(current && current.owner);
+  var legacy = !!current && leaseIsLegacy(current, maxMs);
+  var expiresAt = current ? Number(current.expiresAt) : NaN;
+  var expired = !Number.isFinite(expiresAt) || expiresAt <= now;
+  if (hasOwner && !legacy && !expired && !o.force) {
+    return { ok: false, takeover: false, reason: "active", lease: current };
+  }
+  var takeover = hasOwner;
+  run.lease = {
+    owner: String(owner),
+    acquiredAt: now,
+    expiresAt: now + ttlMs,
+    heartbeatAt: now,
+  };
+  var reason = !current ? "none" : o.force && !legacy && !expired ? "force" : legacy ? "legacy" : "expired";
+  return { ok: true, takeover: takeover, reason: reason, lease: run.lease };
+}
+
+// resume 的租约仲裁（不拿租约）：活跃有效 → 拦住；过期 / 旧租约 / force → 清掉旧 lease 放行。
+function arbitrateResumeLease(run, opts) {
+  var o = opts && typeof opts === "object" ? opts : {};
+  var maxMs = positiveMs(o.maxMs) || DEFAULT_MAX_LEASE_TTL_MS;
+  var lease = run && run.lease && typeof run.lease === "object" ? run.lease : null;
+  if (!lease || !lease.owner) return { blocked: false, cleared: false, lease: null, reason: "none" };
+  var legacy = leaseIsLegacy(lease, maxMs);
+  var expiresAt = Number(lease.expiresAt);
+  var expired = !Number.isFinite(expiresAt) || expiresAt <= Date.now();
+  if (!legacy && !expired && !o.force) {
+    return { blocked: true, cleared: false, lease: lease, reason: "active" };
+  }
+  run.lease = null;
+  return { blocked: false, cleared: true, lease: null, reason: legacy ? "legacy" : expired ? "expired" : "force" };
 }
 
 function releaseLease(run, owner) {
@@ -849,9 +944,12 @@ export function apply(ctx, config) {
   var maxRunCalls = resolveMaxRunCalls(config, process.env);
   var autoResumeMaxRounds = resolveAutoResumeMaxRounds(config, process.env);
   var leaseTtlMs = resolveLeaseTtlMs(config, process.env);
+  // max 至少要能容下当前 TTL，否则新租约会被自己的旧租约判定误伤。
+  var leaseMaxTtlMs = Math.max(resolveMaxLeaseTtlMs(config, process.env), leaseTtlMs);
+  var leaseHeartbeatMs = resolveLeaseHeartbeatMs(config, process.env);
   // 只在冷启动时从磁盘加载并标记中断：热重载时 store 已存在，
   // 不能把还在跑的 run 误标成 interrupted。
-  if (!globalThis[STORE_KEY]) loadRuns();
+  if (!globalThis[STORE_KEY]) loadRuns(leaseMaxTtlMs);
 
   // 追踪活跃 agent：面板「新建任务」提交时，把一条用户消息注入当前会话，
   // 由 agent 自己调用 autoharness_run（工具必须拿到 exec.agent 才能起子代理）。
@@ -1242,20 +1340,24 @@ export function apply(ctx, config) {
         res.end();
         return;
       }
-      readJsonBody(req, function (err, d) {
+      readJsonBody(req, function (err, body) {
         if (err) return json(res, 400, { error: "invalid JSON body" });
-        var runId = d && typeof d.runId === "string" ? d.runId.trim() : "";
+        var runId = body && typeof body.runId === "string" ? body.runId.trim() : "";
         if (!runId) return json(res, 400, { error: "runId 不能为空" });
         var run = store().runs.get(runId);
         if (!run) return json(res, 404, { error: "run not found" });
-        // 执行租约：正在执行（或租约未过期）的 run 不允许重复 resume。
-        if (leaseIsActive(run)) {
+        // 执行租约：与工具 resume 共用同一仲裁。活跃有效租约 → 409；
+        // 过期 / 旧租约 / body.force → 清掉旧 lease 后放行。
+        var force = !!(body && body.force);
+        var leaseArb = arbitrateResumeLease(run, { maxMs: leaseMaxTtlMs, force: force });
+        if (leaseArb.blocked) {
           return json(res, 409, {
             error: "run 正在执行中（lease 未过期），不能重复 resume",
             runId: runId,
             lease: { owner: run.lease.owner, expiresAt: run.lease.expiresAt },
           });
         }
+        if (leaseArb.cleared) saveRuns();
         var agent = currentAgent();
         if (!agent || typeof agent.followup !== "function") {
           return json(res, 409, {
@@ -1274,6 +1376,7 @@ export function apply(ctx, config) {
           '。直接调用 autoharness_run 工具并传 resume="' +
           runId +
           '"' +
+          (force ? " 和 force=true" : "") +
           (run.cwd ? ' 和 cwd="' + run.cwd + '"' : "") +
           "，从中断处继续，不要先追问。" +
           (run.cwd ? "\n工作目录：" + run.cwd : "");
@@ -1316,6 +1419,9 @@ export function apply(ctx, config) {
             "模板变量（可选）：做 {{name}} 文本替换；同名字段（task / type / acceptance / cwd）也覆盖模板默认值。",
           additionalProperties: true,
         },
+        // 强制接管租约：仅当确知上一个执行者已死/需要人工解卡时传 true；
+        // 工具 resume 与 /autoharness/api/resume 使用同一仲裁。
+        force: { type: "boolean" }
       },
       required: [],
       anyOf: [{ required: ["task"] }, { required: ["resume"] }, { required: ["template"] }],
@@ -1356,8 +1462,11 @@ export function apply(ctx, config) {
         if (!state) {
           return { runId: resumeId, status: "error", error: "run not found: " + resumeId };
         }
-        // 幂等续跑：执行租约未过期时，第二个 resume 直接 409，不改任何状态。
-        if (leaseIsActive(state)) {
+        // 幂等续跑：与 HTTP resume 共用同一仲裁。活跃有效租约 → 409，不改任何状态；
+        // 过期 / 旧租约 / force=true → 清掉旧 lease 后放行。
+        var forceResume = args.force === true;
+        var leaseArb = arbitrateResumeLease(state, { maxMs: leaseMaxTtlMs, force: forceResume });
+        if (leaseArb.blocked) {
           return {
             runId: resumeId,
             status: "busy",
@@ -1367,6 +1476,7 @@ export function apply(ctx, config) {
             lease: { owner: state.lease.owner, expiresAt: state.lease.expiresAt },
           };
         }
+        if (leaseArb.cleared) saveRuns();
         // 暂停期间不计入 activeMs（HTTP resume 已累计过一次；这里兜住工具直接 resume 的情况）。
         if (state.pauseRequestedAt) accumulatePausedMs(state);
         state.status = "executing";
@@ -1455,8 +1565,14 @@ export function apply(ctx, config) {
       }
 
       // 执行租约：拿不到说明另一个执行者正在跑同一个 run。
+      // 与工具 / HTTP 的 resume 仲裁共用同一判定：活跃有效 → 拒绝；过期 / 旧租约 / force → 接管。
       var leaseToken = "exec-" + randomUUID();
-      if (!acquireLease(state, leaseToken, leaseTtlMs)) {
+      var leaseClaim = claimLease(state, leaseToken, {
+        ttlMs: leaseTtlMs,
+        maxMs: leaseMaxTtlMs,
+        force: forceResume === true,
+      });
+      if (!leaseClaim.ok) {
         return {
           runId: state.runId,
           status: "busy",
@@ -1481,8 +1597,18 @@ export function apply(ctx, config) {
       }
       function renewLease() {
         if (state.lease && state.lease.owner === leaseToken) {
-          state.lease.expiresAt = Date.now() + leaseTtlMs;
+          var now = Date.now();
+          state.lease.expiresAt = now + leaseTtlMs;
+          state.lease.heartbeatAt = now;
         }
+      }
+      // 心跳续租：持有租约期间按 leaseHeartbeatMs 刷新 expiresAt 与 heartbeatAt。
+      // 进程崩溃后心跳停止，租约在一个 TTL 内过期，别的执行者可以接管。
+      var leaseHeartbeatTimer = setInterval(function () {
+        renewLease();
+      }, leaseHeartbeatMs);
+      if (leaseHeartbeatTimer && typeof leaseHeartbeatTimer.unref === "function") {
+        leaseHeartbeatTimer.unref();
       }
 
       var counter = 0;
@@ -2121,7 +2247,8 @@ export function apply(ctx, config) {
           metrics: state.metrics,
         };
       } finally {
-        // 无论正常结束、暂停还是异常：结算本段耗时、释放租约（幂等），再落盘一次。
+        // 无论正常结束、暂停还是异常：停掉心跳、结算本段耗时、释放租约（幂等），再落盘一次。
+        clearInterval(leaseHeartbeatTimer);
         closeUsage();
         releaseLease(state, leaseToken);
         saveRuns();

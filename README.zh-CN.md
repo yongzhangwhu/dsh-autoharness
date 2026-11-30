@@ -77,7 +77,8 @@ dsh plugin --profile <profile> remove dsh-autoharness
   "type": "code",                  // code | doc | research | data | design | manual
   "acceptance": "GET /feed.xml 返回合法 RSS 2.0\npnpm test 全绿",
   "cwd": "/path/to/project",       // 可选：子代理的工作目录
-  "resume": "run-mx1a2b3c-d4e"     // 可选：续跑已有 run
+  "resume": "run-mx1a2b3c-d4e",    // 可选：续跑已有 run
+  "force": true                    // 可选，仅 resume：强制接管活跃租约
 }
 ```
 
@@ -85,6 +86,7 @@ dsh plugin --profile <profile> remove dsh-autoharness
 |---|---|---|
 | `task` | `task` / `resume` 二选一 | 要做什么。 |
 | `resume` | `task` / `resume` 二选一 | 已有 `runId`；已完成的叶子子树跳过，其余继续。 |
+| `force` | 否 | 配合 `resume`：租约仍活跃时强制接管，而不是返回 `409`。只在确知上一个执行者已死时使用。 |
 | `type` | 否（默认 `code`） | 决定验证策略与评分表。 |
 | `acceptance` | 否 | 一行一条验收标准，会写进 verifier 的提示词。 |
 | `cwd` | 否 | 子代理的工作目录。 |
@@ -128,6 +130,28 @@ DSH 停止时还停在 `planning` / `executing` 的 run，会在下次启动时�
 
 单位毫秒，超过 Node 定时器上限（约 24.8 天）会被收敛。超时在插件加载时读取，改完要重载插件。被超时截断的调用会返回 `TOOL_TIMEOUT`；run 的状态已落盘，`resume` 会跳过已完成的叶子。
 
+## 执行租约与并发续跑
+
+同一条 run 只允许一个执行者。开始执行前，宿主会在 run 上领取一个短时效的**执行租约**（`{owner, acquiredAt, expiresAt, heartbeatAt}`）；另一个执行者或 `resume` 撞上活跃租约时直接返回 `409`，不会把 run 写坏。
+
+| 配置项 | 默认值 | 覆盖方式 |
+|---|---|---|
+| `leaseTtlMs` | `120000`（2 分钟） | 插件 config、`~/.dsh/autoharness-config.json` 或环境变量 `AH_LEASE_TTL_MS` |
+| `leaseHeartbeatMs` | `30000`（30 秒） | `leaseHeartbeatMs` / `AH_LEASE_HEARTBEAT_MS` |
+| `maxLeaseTtlMs`（旧租约判定上限；config 键为 `leaseMaxTtlMs`） | `600000`（10 分钟） | `leaseMaxTtlMs` / `AH_LEASE_MAX_TTL_MS` |
+
+执行期间每 30 秒**心跳**一次，把 `expiresAt` 往后推，所以活着的 run 一直持有租约；进程崩溃后心跳停止，最多一个 TTL 后租约过期。
+
+`resume`（工具 `autoharness_run({ resume, force? })` 或 `POST /autoharness/api/resume`）在租约仍活跃且未过期时返回 **`409`**，不修改任何状态。以下情况会**接管**租约：租约已过期；`expiresAt - acquiredAt` 超过 `maxLeaseTtlMs`（历史版本默认 8 小时 TTL，这种长窗口一律视为**旧租约**）；或显式传 `force: true`。只在确知上一个执行者已死时用 force 接管：
+
+```bash
+curl -X POST http://127.0.0.1:<port>/autoharness/api/resume \
+  -H 'content-type: application/json' \
+  -d '{"runId":"run-…","force":true}'
+```
+
+启动迁移遵循同一规则：冷启动时把遗留的 `planning` / `executing` run 标成 `interrupted`，且只清除**旧租约**；当前短 TTL 的新租约保留，冷启动或插件热重载都不会把活着的租约误清掉。
+
 ## HTTP 接口
 
 面板就是这三个只读/删除接口的客户端，可以自己接仪表盘。
@@ -140,7 +164,7 @@ DSH 停止时还停在 `planning` / `executing` 的 run，会在下次启动时�
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` 删除一条 run |
 | `POST` | `/autoharness/api/start` | `{ "task", "type", "acceptance" }` 把任务作为用户消息注入当前会话，由 agent 自己调用工具；返回 `{ submitted: true }`（没有活跃 agent 时 409）。面板用 `/autoharness/api/v2/start`，它按 effect 注册，插件热重载后能替换 handler |
 | `POST` | `/autoharness/api/pause` | `{ "runId": "…" }` 请求暂停：置 `pauseRequested`，返回 `{ "paused": true, "runId": "…", "immediate": false }`；执行循环在下一个叶子边界停下。没有活动循环的 run（`done` / `partial` / `error` / `interrupted`）直接变成 `paused`（`immediate: true`）。非 POST 返回 405，缺 `runId` 返回 400，run 不存在返回 404 |
-| `POST` | `/autoharness/api/resume` | `{ "runId": "…" }` 清除 `pauseRequested`，并注入一条用户消息，让会话 agent 调用 `autoharness_run({ resume: "<runId>" })`；返回 `{ "submitted": true, "runId": "…", "agentId": "…" }`（没有活跃 agent 409、run 不存在 404、缺 `runId` 400）。pause / resume 都用 `ctx.effect` 注册，插件热重载后能替换 |
+| `POST` | `/autoharness/api/resume` | `{ "runId": "…", "force": false }` 先按[执行租约](#执行租约与并发续跑)仲裁（租约活跃且未过期时返回 409；`force: true` 强制接管），再清除 `pauseRequested`，并注入一条用户消息，让会话 agent 调用 `autoharness_run({ resume: "<runId>" })`；返回 `{ "submitted": true, "runId": "…", "agentId": "…" }`（没有活跃 agent 也是 409、run 不存在 404、缺 `runId` 400）。pause / resume 都用 `ctx.effect` 注册，插件热重载后能替换 |
 
 暂停是**协作式**的，**只在叶子边界生效**：正在跑的 executor / verifier 会先完成，
 已经 `done` / `fail` 的叶子保留原状态，未完成的节点退回 `pending`；run 记为

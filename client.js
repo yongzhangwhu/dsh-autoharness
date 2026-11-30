@@ -956,6 +956,12 @@ window.__ModuleLoader__.load({
       var live = run.status === "planning" || run.status === "executing" || run.status === "running";
       var resumable = canResumeRun(run);
       if (!live && !resumable && !mine) return null;
+      // 租约接管提示：live run 的 updatedAt 超过 10 分钟没有前进，说明原执行进程很可能已经
+      // 不在了（中断、崩溃或页面关掉）。此时不需要等一个已经停掉的进程：直接在对话里发起
+      // 续跑，由服务端接管。这里只做提示，不自动 resume / retry。
+      var LEASE_STALE_MS = 600000;
+      var staleLease = live && typeof run.updatedAt === "number" && isFinite(run.updatedAt) &&
+        Date.now() - run.updatedAt > LEASE_STALE_MS;
       var buttons = [];
       if (live) {
         buttons.push(
@@ -994,6 +1000,11 @@ window.__ModuleLoader__.load({
           busy ? h("span", { className: "mono faint" }, "请求中…") : null),
         buttons.length
           ? h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } }, buttons)
+          : null,
+        staleLease
+          ? h("div", { className: "mono", style: { marginTop: 8, padding: 8, borderRadius: 6, background: "var(--secondary)", border: "1px solid var(--warn)", fontSize: 11.5, lineHeight: 1.7, color: "var(--warn)", wordBreak: "break-word" } },
+              h("div", { style: { fontWeight: 700 } }, "租约过期 · 续跑接管"),
+              h("div", null, "这条任务已经超过 10 分钟没有心跳（最近更新 " + fmtTime(run.updatedAt) + "），原执行进程可能已不在；无需等待执行进程，直接在对话里说「续跑 " + run.runId + "」，由服务端接管并继续跑未完成的叶子（已完成的不会重跑）。"))
           : null,
         mine && mine.text
           ? h("div", { className: "mono ok", style: { marginTop: 8, fontSize: 12, lineHeight: 1.6, wordBreak: "break-word" } }, mine.text)

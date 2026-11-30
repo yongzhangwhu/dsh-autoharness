@@ -25,9 +25,10 @@ half that renders it. They talk over a handful of small HTTP routes.
 
 `apply(ctx)` does three things:
 
-1. **Loads persisted runs** (`loadRuns`) from `~/.dsh/autoharness-runs.json` into a
-   `globalThis` store, then marks stale `planning` / `executing` runs as
-   `interrupted` (see [Startup](#startup-and-interrupted-runs)).
+1. **Loads persisted runs** (`loadRuns`, cold start only) from
+   `~/.dsh/autoharness-runs.json` into a `globalThis` store, then marks stale
+   `planning` / `executing` runs as `interrupted` and clears only legacy leases
+   (see [Startup](#startup-and-interrupted-runs)).
 2. **Registers the tool** `autoharness_run` (schema, renderer, `execute`).
 3. **Registers the routes** on `ctx.get("webServer")` and a system-prompt section that
    tells the agent when the tool is worth using.
@@ -49,6 +50,12 @@ empty.
   "current": "P1.2",              // leaf currently being worked on
   "planningComplete": true,       // false while planTree is still growing the tree
   "pauseRequested": false,        // true between POST /pause and the next leaf boundary
+  "lease": {                      // single-writer execution lease; null when nobody owns the run
+    "owner": "exec-<uuid>",
+    "acquiredAt": 1795964400000,
+    "expiresAt": 1795964520000,   // now + leaseTtlMs, pushed forward by the heartbeat
+    "heartbeatAt": 1795964490000
+  },
   "createdAt": 1795964400000,
   "updatedAt": 1795965960000,
   "tree": {                       // recursive plan tree; root = the whole task
@@ -235,27 +242,80 @@ explicit non-zero `exit code` in the verifier text also forces a failure.
 
 `autoharness_run({ resume: "<runId>" })`:
 
-1. Loads the existing run, resets `status`/`phase` to `executing`, clears `error` and
+1. Arbitrates the execution lease first (see [Lease semantics](#lease-semantics)): an
+   active, unexpired lease without `force: true` returns `409` and changes nothing.
+2. Loads the existing run, resets `status`/`phase` to `executing`, clears `error` and
    `pauseRequested`. If the previous process died in the middle of planning
    (`planningComplete === false`), the half-built tree is discarded and planning restarts.
-2. Normalizes the tree: a current-format tree is kept (child statuses are rolled up), and
+3. Normalizes the tree: a current-format tree is kept (child statuses are rolled up), and
    a legacy run with `phases[].increments` is migrated to leaf children with the old IDs.
-3. `executeNode` skips any subtree whose status is `done`; failed and pending leaves run
+4. `executeNode` skips any subtree whose status is `done`; failed and pending leaves run
    again. `overCap` is cleared first, so leaves skipped by the previous run's leaf cap run
    with the new budget.
-4. Rebuilds `state.phases` (panel view) and `state.plan` (flattened leaves) afterwards,
+5. Rebuilds `state.phases` (panel view) and `state.plan` (flattened leaves) afterwards,
    so repeated resumes do not duplicate entries.
 
 `cwd` and `type` are taken from the run (not re-supplied), because they are part of
-the original contract.
+the original contract. `force: true` overrides the lease arbitration in step 1 and is
+only meant for a run whose previous executor is known to be dead.
+
+### Lease semantics
+
+A run has at most one writer. Before executing — a fresh task and every `resume` — the
+host claims a short-lived **execution lease** on the run:
+`{owner, acquiredAt, expiresAt, heartbeatAt}`. The owner is a random per-execution
+token (`exec-<uuid>`), so a stale process can never release a lease it no longer owns.
+The single arbitration path is shared by the tool (`execute` / `resume`) and
+`POST /autoharness/api/resume`.
+
+| Knob | Default | Override | Meaning |
+|---|---|---|---|
+| `leaseTtlMs` | `120000` (2 minutes) | plugin config, `~/.dsh/autoharness-config.json`, or `AH_LEASE_TTL_MS` | lease length: `expiresAt = acquiredAt + leaseTtlMs` |
+| `leaseHeartbeatMs` | `30000` (30 seconds) | `leaseHeartbeatMs` / `AH_LEASE_HEARTBEAT_MS` | heartbeat interval that refreshes `expiresAt` and `heartbeatAt` while the loop runs |
+| `maxLeaseTtlMs` (resolved as the config key `leaseMaxTtlMs`) | `600000` (10 minutes) | `leaseMaxTtlMs` / `AH_LEASE_MAX_TTL_MS` | legacy threshold: a lease whose window is longer than this is old-format; also clamped to at least `leaseTtlMs` |
+
+The heartbeat timer (`leaseHeartbeatMs`, `unref()`ed) runs for the whole execution, and the
+same renewal also runs on every subagent spawn. It pushes `expiresAt` forward, so a live
+run stays owned indefinitely. If the process crashes, the heartbeat stops and the lease expires after at
+most one TTL; the next writer can then take over. In the tool's `finally`, the timer is
+cleared and `releaseLease` removes the lease only when `lease.owner` still matches this
+execution's token.
+
+Claim outcomes (`claimLease` / `arbitrateResumeLease`):
+
+- **active** — an owner exists, `expiresAt > now`, and the window is within
+  `maxLeaseTtlMs`: the claim is refused. `autoharness_run` returns
+  `{status:"busy", busy:true, httpStatus:409, lease:{owner,expiresAt}}`, and
+  `POST /autoharness/api/resume` returns `409 {error, runId, lease:{owner,expiresAt}}`.
+  No run state is mutated.
+- **expired** — `expiresAt <= now`, or the timestamp is missing/non-numeric: stale, the
+  new owner takes over (`reason: "expired"`).
+- **legacy** — `expiresAt - acquiredAt > maxLeaseTtlMs`: older releases used an 8-hour
+  default TTL, so a window that long cannot belong to a current lease. It is treated as
+  stale and taken over (`reason: "legacy"`), without waiting for it to expire.
+- **force** — `force: true` on `autoharness_run({resume, force:true})` or
+  `{"runId":"…","force":true}` on `/api/resume`: takes over even an active, unexpired
+  lease (`reason: "force"`). Use it only to unstick a run whose executor is known dead.
+- **none** — there was no lease: ordinary claim (`reason: "none"`).
+
+A newly written lease always has `window = ttlMs <= maxLeaseTtlMs` (the TTL is clamped
+down to the max first), so the host's own leases can never be mistaken for legacy ones.
 
 ### Startup and interrupted runs
 
 Runs are persisted after every meaningful step (`saveRuns`), which updates
-`updatedAt` for the active run. At `apply()` time, no run in this process can be
-executing, therefore anything still `planning`/`executing` on disk is a leftover from
-a previous process. Those are marked `interrupted` with an explanation and the file is
-rewritten — this is what stops the panel from showing a task that will never progress.
+`updatedAt` for the active run. On a **cold start** (`apply()` with no existing store),
+no run in this process can be executing, therefore anything still `planning`/`executing`
+on disk is a leftover from a previous process. Those are marked `interrupted` with an
+explanation and the file is rewritten — this is what stops the panel from showing a task
+that will never progress. A plugin hot reload keeps the existing store and therefore does
+not touch live runs.
+
+Lease cleanup during this migration is deliberately narrow: only **legacy** leases
+(window greater than `maxLeaseTtlMs`, or missing/corrupt acquisitions timestamps) are
+cleared, and they are cleared even when the run itself is already `done`. A current
+short-TTL lease (window ≤ `maxLeaseTtlMs`) is preserved, so cold-start migration and hot
+reloads never strip the lease from a loop that is still alive.
 
 ### HTTP routes
 
@@ -265,7 +325,7 @@ rewritten — this is what stops the panel from showing a task that will never p
 | `GET /autoharness/api/v1/runs` | summary list, newest first, with `current`, `updatedAt`, counts |
 | `POST /autoharness/api/delete` | `{runId}`; `405` for other methods |
 | `POST /autoharness/api/pause` | `{runId}`; sets `pauseRequested` and returns `{paused, runId, immediate}`; `405` / `400` / `404` for wrong method, missing `runId`, unknown run |
-| `POST /autoharness/api/resume` | `{runId}`; clears `pauseRequested` and injects a resume message into the current session agent (`{submitted, runId, agentId}`; `409` without an agent, `404` / `400` as above) |
+| `POST /autoharness/api/resume` | `{runId, force?}`; arbitrates the [execution lease](#lease-semantics) first (`409` while the lease is active and unexpired; `force: true` takes it over), then clears `pauseRequested` and injects a resume message into the current session agent (`{submitted, runId, agentId}`; `409` without an agent, `404` / `400` as above) |
 
 They are registered as exact routes on the DSH web server and are served alongside the
 DSH UI; exposure therefore follows your DSH deployment. No mutation happens through

@@ -79,7 +79,8 @@ The agent calls:
   "type": "code",                  // code | doc | research | data | design | manual
   "acceptance": "GET /feed.xml 返回合法 RSS 2.0\npnpm test 全绿",
   "cwd": "/path/to/project",       // optional: subagents work here
-  "resume": "run-mx1a2b3c-d4e"     // optional: continue an existing run
+  "resume": "run-mx1a2b3c-d4e",    // optional: continue an existing run
+  "force": true                    // optional, resume only: take over an active lease
 }
 ```
 
@@ -87,6 +88,7 @@ The agent calls:
 |---|---|---|
 | `task` | one of `task` / `resume` | What to build or research. |
 | `resume` | one of `task` / `resume` | Existing `runId`; completed leaf subtrees are skipped, the rest continues. |
+| `force` | no | With `resume`: take over an active, unexpired lease instead of returning `409`. Only use it when the previous executor is known to be dead. |
 | `type` | no (`code`) | Selects the verifier strategy and rubric. |
 | `acceptance` | no | One criterion per line; becomes part of the verifier prompt. |
 | `cwd` | no | Working directory for the spawned subagents. |
@@ -130,6 +132,41 @@ The repository ships the workflow poster at the top of this file; the panel itse
 
 Values are milliseconds and are clamped to Node's timer limit (~24.8 days). The timeout is read when the plugin loads, so reload the plugin after changing it. A call cut off by the deadline returns `TOOL_TIMEOUT`; the run keeps its persisted state, and `resume` skips completed leaves.
 
+## Lease and concurrent resume
+
+Each run has a single writer: before executing, the host claims a short-lived
+**execution lease** on the run (`{owner, acquiredAt, expiresAt, heartbeatAt}`). A second
+executor or `resume` against an active lease is refused with `409` instead of corrupting
+the run.
+
+| Setting | Default | Override |
+|---|---|---|
+| `leaseTtlMs` | `120000` (2 minutes) | plugin config, `~/.dsh/autoharness-config.json`, or `AH_LEASE_TTL_MS` |
+| `leaseHeartbeatMs` | `30000` (30 seconds) | `leaseHeartbeatMs` / `AH_LEASE_HEARTBEAT_MS` |
+| `maxLeaseTtlMs` (legacy threshold; config key `leaseMaxTtlMs`) | `600000` (10 minutes) | `leaseMaxTtlMs` / `AH_LEASE_MAX_TTL_MS` |
+
+While a run executes, a heartbeat every 30 seconds pushes `expiresAt` forward, so a live
+run keeps its lease. If the process dies, the heartbeat stops and the lease expires after
+at most one TTL.
+
+`resume` (tool `autoharness_run({ resume, force? })` or `POST /autoharness/api/resume`)
+returns **`409`** while the lease is active and unexpired; nothing is changed. A lease is
+taken over when it has expired, when `expiresAt - acquiredAt` exceeds `maxLeaseTtlMs`
+(a **legacy** lease — older releases used an 8-hour TTL, and such a window cannot belong
+to a current lease), or when `force: true` is passed. Take over an active lease only when
+you know the previous executor is dead:
+
+```bash
+curl -X POST http://127.0.0.1:<port>/autoharness/api/resume \
+  -H 'content-type: application/json' \
+  -d '{"runId":"run-…","force":true}'
+```
+
+Startup migration follows the same rule: on a cold start, leftover `planning` /
+`executing` runs are marked `interrupted` and only **legacy** leases are cleared. A
+current short-TTL lease is kept, so a cold start or plugin hot reload never strips the
+lease from a loop that is still alive.
+
 ## HTTP API
 
 The panel is just a client of these routes; they are stable enough to build your own dashboard on.
@@ -142,7 +179,7 @@ The panel is just a client of these routes; they are stable enough to build your
 | `POST` | `/autoharness/api/delete` | `{ "runId": "…" }` — delete a run |
 | `POST` | `/autoharness/api/start` | `{ "task", "type", "acceptance" }` — inject the task as a user message so the current session agent calls the tool itself; returns `{ submitted: true }` (409 without an active agent). The panel uses `/autoharness/api/v2/start`, which is effect-scoped so a plugin hot reload can replace its handler |
 | `POST` | `/autoharness/api/pause` | `{ "runId": "…" }` — request a pause; sets `pauseRequested` and returns `{ "paused": true, "runId": "…", "immediate": false }`. The running loop stops at the next leaf boundary. A run with no active loop (`done` / `partial` / `error` / `interrupted`) becomes `paused` immediately (`immediate: true`). `405` for other methods, `400` without `runId`, `404` for an unknown run |
-| `POST` | `/autoharness/api/resume` | `{ "runId": "…" }` — clear `pauseRequested` and inject a user message asking the session agent to call `autoharness_run({ resume: "<runId>" })`; returns `{ "submitted": true, "runId": "…", "agentId": "…" }` (`409` without an active agent, `404` unknown run, `400` without `runId`). Both pause and resume are registered through `ctx.effect` so a plugin hot reload can replace them |
+| `POST` | `/autoharness/api/resume` | `{ "runId": "…", "force": false }` — arbitrate the [execution lease](#lease-and-concurrent-resume) first (`409` while the lease is active and unexpired; `force: true` takes it over), then clear `pauseRequested` and inject a user message asking the session agent to call `autoharness_run({ resume: "<runId>" })`; returns `{ "submitted": true, "runId": "…", "agentId": "…" }` (`409` also without an active agent, `404` unknown run, `400` without `runId`). Both pause and resume are registered through `ctx.effect` so a plugin hot reload can replace them |
 
 Pausing is **cooperative and only takes effect at leaf boundaries**: an in-flight
 executor / verifier is allowed to finish, already `done` / `fail` leaves keep their
