@@ -453,7 +453,7 @@ try {
     );
     eq("P1-A 修复: 修复后两个叶子都执行", execIds.join(","), "P1,P2");
     eq("P1-A 修复: 没有 degraded 标记", r.plan.every((x) => !x.degraded), true);
-    check("P1-A 修复: 没有契约不足", r.contractGap === null, JSON.stringify(r.contractGap));
+    check("P1-A 修复: 没有契约不足", r.contractGap == null, JSON.stringify(r.contractGap));
     check(
       "P1-A 修复: step 记录解析修复成功",
       stepLabels(r).some((l) => /^解析修复成功 /.test(l)),
@@ -501,7 +501,7 @@ try {
     );
     eq("B5 重拆成功: 重拆后的叶子按路径 id 接回主树", r.plan.map((x) => x.id).join(","), "P1.1,P1.2");
     eq("B5 重拆成功: 两个新叶子都执行", execIds.join(","), "P1.1,P1.2");
-    check("B5 重拆成功: 没有契约不足", r.contractGap === null, JSON.stringify(r.contractGap));
+    check("B5 重拆成功: 没有契约不足", r.contractGap == null, JSON.stringify(r.contractGap));
     check(
       "B5 重拆成功: step 记录重拆成功",
       stepLabels(r).indexOf("重拆成功 P1") >= 0,

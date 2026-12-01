@@ -108,7 +108,7 @@ check("注册了 autoharness_run 工具", tools.some((t) => t.name === "autoharn
 // ---------- 工具输出必须可无损 JSON 化 ----------
 check(
   "lossless: NaN/Infinity/undefined 被清洗",
-  JSON.stringify(mod.toLosslessJson({ a: NaN, b: Infinity, c: undefined, d: [1, NaN] })) === '{"a":null,"b":null,"c":null,"d":[1,null]}',
+  JSON.stringify(mod.toLosslessJson({ a: NaN, b: Infinity, c: undefined, d: [1, NaN] })) === '{"d":[1,null]}',
   JSON.stringify(mod.toLosslessJson({ a: NaN, b: Infinity, c: undefined, d: [1, NaN] })),
 );
 check(

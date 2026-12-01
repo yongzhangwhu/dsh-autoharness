@@ -64,7 +64,9 @@ export function toLosslessJson(value, seen) {
   } else {
     out = {};
     Object.keys(value).forEach(function (k) {
-      out[k] = toLosslessJson(value[k], stack);
+      var v = toLosslessJson(value[k], stack);
+      // 可选字段允许缺失，但不允许 null 去撞 schema 的 number/string/boolean 类型。
+      if (v !== null) out[k] = v;
     });
   }
   stack.pop();
