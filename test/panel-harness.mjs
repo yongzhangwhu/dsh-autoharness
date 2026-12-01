@@ -333,6 +333,9 @@ function progressFixture(spec) {
     // leafTotal / retryRate / resumes / userCorrections）。旧 run 没有 metrics 时
     // 面板不渲染指标行。
     metrics: spec.metrics || null,
+    // P6：计划质量评分（score / dimensions / gaps）。旧 run 没有 planQuality 时
+    // 面板不渲染计划质量行。
+    planQuality: spec.planQuality || null,
   };
   return {
     run,
@@ -357,6 +360,7 @@ function progressFixture(spec) {
       durationMs: spec.durationMs,
       usage: spec.usage || null,
       metrics: spec.metrics || null,
+      planQuality: spec.planQuality || null,
       maxRunCalls: (spec.usage && spec.usage.maxRunCalls) || null,
     },
     // 期望值：列表与详情都要输出这一组
@@ -539,6 +543,97 @@ gateFlagFixture.run.revisions = [
 ];
 RUNS.push(gateFlagFixture.summary);
 
+// ---------- P6 夹具：计划质量评分（run.planQuality） ----------
+// 与 metrics / revisions 同源：列表卡与详情都从 run 上读，不在面板里重算。
+// 主夹具严格用验收给的结构：score 0.42 + 四维 + gaps ['覆盖不足']。
+const planQualityFixture = progressFixture({
+  runId: "run-plan-quality-1",
+  task: "P6 夹具：计划质量偏低任务",
+  status: "done",
+  phase: "done",
+  createdAt: 1795938250000,
+  durationMs: 70000,
+  durationText: "1 分 10 秒",
+  leaves: [
+    { id: "P6-A1", goal: "实现双倍函数", status: "done", verify: "node -e 'double(2)===4'" },
+    { id: "P6-A2", goal: "补单元测试", status: "done", verify: "node test/double.mjs" },
+  ],
+  steps: [
+    { agent: "planner", label: "拆解 2 个叶子", status: "done", detail: "2 个叶子" },
+    { agent: "executor", label: "执行 P6-A1", status: "done", detail: "实现了 double" },
+    { agent: "verifier", label: "验证 P6-A2", status: "done", detail: "VERDICT: PASS" },
+  ],
+  metrics: {
+    calls: 5,
+    byRole: { planner: 1, executor: 2, verifier: 2 },
+    elapsedMs: 70000,
+    activeMs: 65000,
+    leafTotal: 2,
+    leafDone: 2,
+    leafFail: 0,
+    attemptsTotal: 1,
+    retryRate: 0,
+    resumes: 0,
+    userCorrections: 0,
+  },
+  planQuality: {
+    score: 0.42,
+    dimensions: { coverage: 0.3, granularity: 0.5, dependency: 0.7, verifiability: 0.6 },
+    gaps: ["覆盖不足"],
+  },
+});
+RUNS.push(planQualityFixture.summary);
+
+// 缺口多于 2 条：面板只展示前 2 条，其余折叠成「另有 N 条」。
+const planQualityManyFixture = progressFixture({
+  runId: "run-plan-quality-many-1",
+  task: "P6 夹具：多缺口计划质量任务",
+  status: "partial",
+  phase: "done",
+  createdAt: 1795938240000,
+  durationMs: 50000,
+  durationText: "50 秒",
+  leaves: [
+    { id: "P6-B1", goal: "梳理接口", status: "done", verify: "清单存在" },
+    { id: "P6-B2", goal: "补接口", status: "pending", verify: "npm test 通过" },
+  ],
+  steps: [{ agent: "planner", label: "拆解 2 个叶子", status: "done", detail: "2 个叶子" }],
+  planQuality: {
+    score: 0.31,
+    threshold: 0.6,
+    passed: false,
+    qualityGap: true,
+    dimensions: { coverage: 0.2, granularity: 0.4, dependency: 0.6, verifiability: 0.5 },
+    gaps: ["缺口一：覆盖不足", "缺口二：粒度太粗", "缺口三：依赖倒置"],
+  },
+});
+
+// 真实 computePlanQuality 的 gaps 是对象（{dimension, type, detail}），不是字符串：
+// 面板要按「dimension：detail」展示，不能漏成 [object Object]。
+const planQualityObjectGapFixture = progressFixture({
+  runId: "run-plan-quality-object-1",
+  task: "P6 夹具：对象缺口计划质量任务",
+  status: "done",
+  phase: "done",
+  createdAt: 1795938230000,
+  durationMs: 45000,
+  durationText: "45 秒",
+  leaves: [{ id: "P6-C1", goal: "实现登出", status: "done", verify: "登出后回到登录页" }],
+  steps: [{ agent: "planner", label: "拆解 1 个叶子", status: "done", detail: "1 个叶子" }],
+  planQuality: {
+    score: 0.55,
+    dimensions: { coverage: 0.5, granularity: 1, dependency: 1, verifiability: 1 },
+    gaps: [
+      {
+        dimension: "coverage",
+        type: "uncovered-deliverable",
+        detail: "没有叶子认领交付物：登出页",
+      },
+    ],
+  },
+});
+
+
 // ---------- P7 夹具：失败 / 部分完成 / 普通完成 ----------
 // 失败叶子的 id、原因、反思建议都用同一组常量，断言里逐字比较，避免「随便出现
 // 一个失败卡片」就算过。failureReasonOf 取最后一次失败的「验证 <id>」detail，
@@ -634,6 +729,8 @@ let stateMap = new Map([
   [runningRun.runId, runningRun],
   [partialWarnRun.runId, partialWarnRun],
   [gateFlagFixture.run.runId, gateFlagFixture.run],
+  [planQualityFixture.run.runId, planQualityFixture.run],
+  [planQualityManyFixture.run.runId, planQualityManyFixture.run],
 ]);
 PROGRESS_FIXTURES.forEach((fx) => stateMap.set(fx.run.runId, fx.run));
 
@@ -1824,6 +1921,158 @@ async function main() {
         "P1-B 面板：执行页显示重规划次数",
         execText.indexOf("重规划 2") >= 0,
         execText.replace(/\s+/g, " ").slice(0, 320)
+      );
+    }
+  }
+
+  // 7d) P6：计划质量（run.planQuality）—— 列表卡与详情都展示总分 0.42 和主要缺口
+  //     「覆盖不足」；没有 planQuality 的旧 run 不出现这块，但关键指标照常显示。
+  {
+    resetPanel({
+      runs: [planQualityFixture.summary, progressDoneFixture.summary],
+      state: new Map([
+        [planQualityFixture.run.runId, planQualityFixture.run],
+        [progressDoneFixture.run.runId, progressDoneFixture.run],
+      ]),
+    });
+    await settle();
+    await clickButton("任务");
+    const pqCard = cardByText(planQualityFixture.run.task);
+    const pqCardText = pqCard ? textOf(pqCard) : "";
+    check(
+      "P6 列表：有 planQuality 的 run 显示总分 0.42",
+      !!pqCard && pqCardText.indexOf("计划质量 0.42") >= 0,
+      pqCardText.replace(/\s+/g, " ").slice(0, 240)
+    );
+    check(
+      "P6 列表：显示主要缺口「覆盖不足」",
+      !!pqCard && pqCardText.indexOf("覆盖不足") >= 0,
+      pqCardText.replace(/\s+/g, " ").slice(0, 240)
+    );
+    const oldCard = cardByText(progressDoneFixture.run.task);
+    const oldCardText = oldCard ? textOf(oldCard) : "";
+    check(
+      "P6 列表：无 planQuality 的旧 run 不出现计划质量行",
+      !!oldCard && oldCardText.indexOf("计划质量") < 0,
+      oldCardText.replace(/\s+/g, " ").slice(0, 240)
+    );
+    check(
+      "P6 列表：旧 run 的关键指标照常显示",
+      !!oldCard &&
+        oldCardText.indexOf("指标 calls 7") >= 0 &&
+        oldCardText.indexOf("leafDone 3/leafTotal 3") >= 0 &&
+        oldCardText.indexOf("retryRate 0.33") >= 0,
+      oldCardText.replace(/\s+/g, " ").slice(0, 260)
+    );
+
+    // 详情（需求页，和 metrics / revisions 同一区块）：总分 + 四维 + 前 2 条缺口。
+    resetPanel({
+      runs: [planQualityFixture.summary],
+      state: new Map([[planQualityFixture.run.runId, planQualityFixture.run]]),
+    });
+    await settle();
+    const openedPq = await openRunDetail(planQualityFixture.run.task);
+    check("P6 详情：有 planQuality 的 run 能打开", openedPq,
+      textOf(tree).replace(/\s+/g, " ").slice(0, 180));
+    if (openedPq) {
+      const demandTab = buttonByText("需求");
+      if (demandTab) { demandTab.props.onClick(); await settle(); }
+      const pqDetail = textOf(tree);
+      check(
+        "P6 详情：显示计划质量总分 0.42",
+        pqDetail.indexOf("计划质量 0.42") >= 0,
+        pqDetail.replace(/\s+/g, " ").slice(0, 320)
+      );
+      check(
+        "P6 详情：显示主要缺口「覆盖不足」",
+        pqDetail.indexOf("覆盖不足") >= 0,
+        pqDetail.replace(/\s+/g, " ").slice(0, 320)
+      );
+      check(
+        "P6 详情：展示四个维度分数（与 state.planQuality 同源）",
+        pqDetail.indexOf("coverage 0.3") >= 0 &&
+          pqDetail.indexOf("granularity 0.5") >= 0 &&
+          pqDetail.indexOf("dependency 0.7") >= 0 &&
+          pqDetail.indexOf("verifiability 0.6") >= 0,
+        pqDetail.replace(/\s+/g, " ").slice(0, 360)
+      );
+    }
+
+    // 旧 run（没有 planQuality）：计划质量行完全不出现，指标 / 进度照常。
+    resetPanel({
+      runs: [progressDoneFixture.summary],
+      state: new Map([[progressDoneFixture.run.runId, progressDoneFixture.run]]),
+    });
+    await settle();
+    const openedOld = await openRunDetail(progressDoneFixture.run.task);
+    check("P6 详情：无 planQuality 的旧 run 能打开", openedOld,
+      textOf(tree).replace(/\s+/g, " ").slice(0, 180));
+    if (openedOld) {
+      const demandTab = buttonByText("需求");
+      if (demandTab) { demandTab.props.onClick(); await settle(); }
+      const oldDetail = textOf(tree);
+      check(
+        "P6 详情：旧 run 不出现计划质量区块",
+        oldDetail.indexOf("计划质量") < 0,
+        oldDetail.replace(/\s+/g, " ").slice(0, 300)
+      );
+      check(
+        "P6 详情：旧 run 的关键指标照常显示",
+        oldDetail.indexOf("指标 calls 7") >= 0 &&
+          oldDetail.indexOf("leafDone 3/leafTotal 3") >= 0 &&
+          oldDetail.indexOf("retryRate 0.33") >= 0 &&
+          oldDetail.indexOf("userCorrections 1") >= 0,
+        oldDetail.replace(/\s+/g, " ").slice(0, 360)
+      );
+    }
+
+    // 缺口多于 2 条：只展示前 2 条，第三条折叠成「另有 N 条」。
+    resetPanel({
+      runs: [planQualityManyFixture.summary],
+      state: new Map([[planQualityManyFixture.run.runId, planQualityManyFixture.run]]),
+    });
+    await settle();
+    const openedMany = await openRunDetail(planQualityManyFixture.run.task);
+    check("P6 详情：多缺口 run 能打开", openedMany,
+      textOf(tree).replace(/\s+/g, " ").slice(0, 180));
+    if (openedMany) {
+      const demandTab = buttonByText("需求");
+      if (demandTab) { demandTab.props.onClick(); await settle(); }
+      const manyDetail = textOf(tree);
+      check(
+        "P6 详情：gaps 只展示前 2 条，其余折叠提示",
+        manyDetail.indexOf("缺口一") >= 0 &&
+          manyDetail.indexOf("缺口二") >= 0 &&
+          manyDetail.indexOf("缺口三") < 0 &&
+          manyDetail.indexOf("另有 1 条") >= 0,
+        manyDetail.replace(/\s+/g, " ").slice(0, 360)
+      );
+      check(
+        "P6 详情：未达阈值 / 质量不足标记",
+        manyDetail.indexOf("未达阈值") >= 0 && manyDetail.indexOf("质量不足") >= 0,
+        manyDetail.replace(/\s+/g, " ").slice(0, 360)
+      );
+    }
+
+    // 对象型缺口（真实 computePlanQuality 的形状）：展示「dimension：detail」。
+    resetPanel({
+      runs: [planQualityObjectGapFixture.summary],
+      state: new Map([[planQualityObjectGapFixture.run.runId, planQualityObjectGapFixture.run]]),
+    });
+    await settle();
+    const openedObj = await openRunDetail(planQualityObjectGapFixture.run.task);
+    check("P6 详情：对象缺口 run 能打开", openedObj,
+      textOf(tree).replace(/\s+/g, " ").slice(0, 180));
+    if (openedObj) {
+      const demandTab = buttonByText("需求");
+      if (demandTab) { demandTab.props.onClick(); await settle(); }
+      const objDetail = textOf(tree);
+      check(
+        "P6 详情：对象型缺口按「dimension：detail」展示",
+        objDetail.indexOf("计划质量 0.55") >= 0 &&
+          objDetail.indexOf("coverage：没有叶子认领交付物：登出页") >= 0 &&
+          objDetail.indexOf("[object Object]") < 0,
+        objDetail.replace(/\s+/g, " ").slice(0, 360)
       );
     }
   }

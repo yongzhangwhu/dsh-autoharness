@@ -82,6 +82,40 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `runStatusMeta` (`已暂停`), gets its own task-list group, and stops `/state`
   polling; after a resume request polling stays on for up to 60 s while the run
   is still `paused` so the panel picks up the new state.
+- **Multi-deliverable plans must split（多交付物强制拆解）.** `lib/decomposition.mjs`
+  extracts deliverables from `task` / `acceptance` (`extractDeliverables`,
+  `hasMultiDeliverableText`) and `validateDecomposition` rejects a whole-tree
+  single leaf when ≥ 3 deliverables (or a multi-action sentence) were found. The
+  planning gate then asks the planner once for a JSON deliverable list
+  (`parseDeliverableList`) and up to 2 times to re-split into ≥ 2 executable
+  children whose `verify` is non-empty and covers every deliverable
+  (`validateDeliverablePlan`). A successful split replaces the single leaf;
+  otherwise the run is marked `contract-gap`, the leaf stays `pending` and is not
+  executed (executor zero calls), and `state.deliverableGate` records the check,
+  the deliverable list and the attempt count.
+- **Plan quality gate（planQuality）.** `computePlanQuality` scores a finished plan
+  0–1 over `coverage` (0.4), `granularity` (0.25), `dependency` (0.2) and
+  `verifiability` (0.15), with `gaps[]` entries such as `uncovered-deliverable`,
+  `coarse-leaf`, `bad-dependency` and `unverifiable-leaf`. Below the threshold
+  (default `0.6`; plugin config `planQualityThreshold` / `planQuality.threshold`
+  > `~/.dsh/autoharness-config.json` > `AH_PLAN_QUALITY_THRESHOLD`, clamped to
+  `[0, 1]`) the planner re-splits within `maxReplans`; if the score is still low,
+  every leaf gets `qualityGap`, stays `pending`, a `plan-quality` warning and a
+  「质量不足」 step are recorded, and the run ends at most `partial`. The gate only
+  enforces when at least 2 deliverables were found, but the score is always
+  stored in `run.planQuality`.
+- **planQuality in the panel and `/state`.** `state.planQuality` /
+  `run.planQuality` expose `score`, `dimensions`, `weights`, `gaps`, `gapCount`,
+  `threshold`, `passed`, `enforced`, `qualityGap`, `resplitAttempts`,
+  `maxAttempts`, `leafCount` and `at`; `run.planQualityThreshold` is the
+  effective threshold. The tool output adds a `计划质量：<score> / 阈值 <t>` line
+  with the four dimensions and top gaps, and the panel renders the same line on
+  the home card, the task list and the task detail (legacy runs without
+  `planQuality` render nothing extra).
+- `test/decomposition.mjs` covers deliverable extraction/parsing/validation and
+  plan-quality scoring; `test/plan-gate.mjs` gained the P2/P3 gate cases and
+  `test/panel-harness.mjs` the plan-quality line fixtures. All three are part of
+  `npm test`.
 
 ### Changed
 

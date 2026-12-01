@@ -38,6 +38,21 @@ import {
 
 // 占位符判定与计划树同源（lib/plan-tree.mjs），gate / 重拆 / 面板用同一套口径。
 export { isPlaceholderText };
+// P3：计划质量评分与维度列表（测试 / 面板 / 外部脚本可复用同一套纯函数）。
+export { computePlanQuality, PLAN_QUALITY_DIMENSIONS };
+// P2：规划入口的交付物拆分校验（多交付物 + 单叶子 → 无效计划）。
+import {
+  DEFAULT_MIN_DELIVERABLES,
+  SINGLE_LEAF_MULTI_DELIVERABLE,
+  PLAN_QUALITY_DIMENSIONS,
+  computePlanQuality,
+  extractDeliverables,
+  hasMultiDeliverableText,
+  normalizePlanQualityThreshold,
+  parseDeliverableList,
+  validateDecomposition,
+  validateDeliverablePlan,
+} from "./lib/decomposition.mjs";
 import { instantiate, listTemplates, TemplateError, TEMPLATE_IDS } from "./lib/templates.mjs";
 
 export const name = "dsh-autoharness";
@@ -174,6 +189,20 @@ export function resolveMaxReplans(config, env) {
   if (!Number.isInteger(v) || v < 0) v = Number(env && env.AH_MAX_REPLANS);
   if (!Number.isInteger(v) || v < 0) v = DEFAULT_MAX_REPLANS;
   return Math.max(0, Math.min(v, 10));
+}
+
+// P3：计划质量阈值（0-1）。默认 0.6；优先级：
+// config.planQualityThreshold > config.planQuality.threshold > 配置文件 > AH_PLAN_QUALITY_THRESHOLD > 默认。
+// 低于阈值在 maxReplans 预算内触发重拆；重拆后仍低则标质量不足、本轮不执行对应叶子。
+export var DEFAULT_PLAN_QUALITY_THRESHOLD = 0.6;
+export function resolvePlanQualityThreshold(config, env) {
+  var cfg = readConfigFile(env);
+  var v = config && Number(config.planQualityThreshold);
+  if (!Number.isFinite(v)) v = config && config.planQuality && Number(config.planQuality.threshold);
+  if (!Number.isFinite(v)) v = Number(cfg.planQualityThreshold);
+  if (!Number.isFinite(v)) v = cfg.planQuality && Number(cfg.planQuality.threshold);
+  if (!Number.isFinite(v)) v = Number(env && env.AH_PLAN_QUALITY_THRESHOLD);
+  return normalizePlanQualityThreshold(v, DEFAULT_PLAN_QUALITY_THRESHOLD);
 }
 
 /**
@@ -670,6 +699,8 @@ function syncPlanState(state) {
       degraded: leaf.degraded || "",
       weakContract: !!leaf.weakContract,
       contractGap: !!leaf.contractGap,
+      // P3：计划质量不足标记（本轮不执行的叶子）。
+      qualityGap: !!leaf.qualityGap,
     };
   });
 }
@@ -1161,6 +1192,39 @@ export function renderRunOutput(_args, value) {
         " 次不可解析，未执行任何叶子）"
     );
   }
+  // P3：计划质量分数 + 四维 + 主要缺口（工具输出与 state.planQuality 同源）。
+  if (v.planQuality && typeof v.planQuality === "object") {
+    var pq = v.planQuality;
+    var pqDims = pq.dimensions && typeof pq.dimensions === "object" ? pq.dimensions : {};
+    var pqLine =
+      "计划质量：" +
+      (pq.score != null ? pq.score : "?") +
+      " / 阈值 " +
+      (pq.threshold != null ? pq.threshold : v.planQualityThreshold != null ? v.planQualityThreshold : "?") +
+      "（coverage " +
+      (pqDims.coverage != null ? pqDims.coverage : "?") +
+      " · granularity " +
+      (pqDims.granularity != null ? pqDims.granularity : "?") +
+      " · dependency " +
+      (pqDims.dependency != null ? pqDims.dependency : "?") +
+      " · verifiability " +
+      (pqDims.verifiability != null ? pqDims.verifiability : "?") +
+      "）";
+    if (pq.enforced === false) pqLine += " · 未启用门禁（交付物不足 2 条）";
+    if (pq.qualityGap) pqLine += " · 质量不足（本轮未执行低质量叶子）";
+    lines.push(pqLine);
+    if (Array.isArray(pq.gaps) && pq.gaps.length) {
+      lines.push(
+        "主要缺口：" +
+          pq.gaps
+            .slice(0, 3)
+            .map(function (gap) {
+              return (gap.dimension || "?") + "：" + (gap.detail || gap.type || "");
+            })
+            .join("；")
+      );
+    }
+  }
   if ((v.phases || []).length) {
     lines.push("阶段：");
     v.phases.forEach(function (p) {
@@ -1242,6 +1306,8 @@ export function apply(ctx, config) {
   var autoResumeMaxRounds = resolveAutoResumeMaxRounds(config, process.env);
   // P1-B：执行中迭代重规划次数上限（每个叶子结束后做 replan checkpoint）。
   var maxReplans = resolveMaxReplans(config, process.env);
+  // P3：计划质量阈值（默认 0.6）；低于阈值在 maxReplans 预算内触发重拆。
+  var planQualityThreshold = resolvePlanQualityThreshold(config, process.env);
   var leaseTtlMs = resolveLeaseTtlMs(config, process.env);
   // B3：单次执行预算（calls / depth / 规划预算 / 叶子上限）全部可配置并钳制；
   // 工具、/state、列表路由与面板都从这里取「当前生效值」。
@@ -1764,6 +1830,11 @@ export function apply(ctx, config) {
           acceptancePassed: { type: "boolean" },
           error: { type: "string" },
           stack: { type: "string" },
+          contractGap: { type: "object" },
+          deliverableGate: { type: "object" },
+          planQuality: { type: "object" },
+          planQualityThreshold: { type: "number" },
+          planningFailed: { type: "object" },
           replans: { type: "object" },
           revisions: { type: "array", items: { type: "object" } },
           revisionCount: { type: "number" },
@@ -1785,6 +1856,8 @@ export function apply(ctx, config) {
     },
     async executeImpl(args, exec) {
       var s = store();
+      // P3：阈值在本轮开始时重新解析（env 改动无需重新 apply；config / 配置文件优先级不变）。
+      var runPlanQualityThreshold = resolvePlanQualityThreshold(config, process.env);
       var resumeId = typeof args.resume === "string" && args.resume.trim() ? args.resume.trim() : null;
       // P3：新 run 先把 template / vars 纯展开成 task / type / acceptance / cwd，再进入原有执行流程；
       // 未知模板抛 TemplateError（消息内含全部合法 id）。resume 沿用已存的任务，不重复展开。
@@ -1876,6 +1949,8 @@ export function apply(ctx, config) {
           state.plan = [];
           state.contractGap = null;
           state.planningFailed = null;
+          state.deliverableGate = null;
+          state.planQuality = null;
         }
       } else {
         state = {
@@ -1919,6 +1994,10 @@ export function apply(ctx, config) {
           adaptSplits: 0,
           replanExhausted: false,
           planningFailed: null,
+          // P2：交付物拆分校验账本（检查结果 / 清单 / 重试次数 / 是否已拆成功）。
+          deliverableGate: null,
+          // P3：计划质量账本（score / dimensions / gaps / 阈值 / 重拆次数 / 是否质量不足）。
+          planQuality: null,
           // B3 / B4：生效预算与成本模型随 run 落库，面板据此显示当前值与除数来源。
           budget: {
             maxCalls: budgetLimits.maxCalls,
@@ -2543,6 +2622,402 @@ export function apply(ctx, config) {
         }
       }
 
+      // ===================== P2：规划入口的交付物拆分校验 =====================
+      // 任务 / 验收里能抽出 >=3 条交付物、planner 却只返回单叶子时，判计划无效：
+      //   1) 先让 planner 输出交付物清单（JSON 数组），复用「修复 JSON → 极简提示 → 终止」；
+      //   2) 再要求 >=2 个可执行子项，每个子项 verify 覆盖至少一条交付物；
+      //   3) 拆分最多重试 2 轮（首次 + 2 次重试 = 3 次调用），全程受 maxCalls / maxRunCalls 约束；
+      //   4) 仍是单叶子 → contract-gap，本轮不执行该叶子，run 最多 partial（executor 零调用）。
+      var DELIVERABLE_SPLIT_RETRIES = 2;
+
+      function deliverableListPrompt(node, seen) {
+        var listed = (seen || []).slice(0, 20);
+        return [
+          "你是 AutoHarness 的递归 planner。当前计划把一个多交付物任务判成了单个叶子，无法逐一验收。",
+          "",
+          "【整体任务】" + truncate(state.task, 1500),
+          "【类型】" + state.type,
+          "【整体验收（原文，不得截断或改写）】" + (state.acceptance || "（未给出，按需求合理推断）"),
+          "【会被拆分校验的节点】" + (node && node.id ? node.id : "root") + "：" + truncate(node && node.goal, 300),
+          "【初步识别的交付物（可能不完整，以你的清单为准）】" +
+            (listed.length
+              ? listed
+                  .map(function (x, i) {
+                    return i + 1 + ". " + x;
+                  })
+                  .join("、")
+              : "（未识别到）"),
+          "",
+          "【要做的第一件事：输出交付物清单】",
+          "把整体任务与整体验收要求交付的产物逐条列成 JSON 数组，一条交付物一项。",
+          "",
+          "【要求】",
+          "1. 只输出一个 JSON 数组，不要解释、不要 Markdown 代码围栏、不要在数组前后写任何文字；",
+          '2. 数组形如 ["交付物1", "交付物2", "交付物3"]；每项必须是具体产物 / 文件 / 改动，不能把多条合并成一句；',
+          "3. 至少 2 条（通常 3 条以上）；不要写「完成 XX」「做好 XX」这类空泛描述；",
+          "4. 不要遗漏整体任务 / 验收里明确要求的任何一项。",
+        ].join("\n");
+      }
+
+      function repairDeliverableListPrompt(badText) {
+        return [
+          "你上一次的交付物清单无法被解析为 JSON，请把同一份清单重新输出成合法 JSON 数组。",
+          "",
+          "【上一次输出（可能被截断）】",
+          truncate(badText, 800) || "（空输出）",
+          "",
+          "【要求】",
+          "1. 只输出一个 JSON 数组；不要解释、不要 Markdown 代码围栏、不要在数组前后写任何文字；",
+          '2. 数组形如 ["交付物1", "交付物2", "交付物3"]，至少 2 项；',
+        ].join("\n");
+      }
+
+      function minimalDeliverableListPrompt() {
+        return [
+          "只输出一个 JSON 数组，不要输出任何其他文字。",
+          '例：["交付物1", "交付物2", "交付物3"]',
+        ].join("\n");
+      }
+
+      function deliverableSplitPrompt(deliverables, problem) {
+        var lines = [
+          "你是 AutoHarness 的递归 planner。上一次计划把多交付物任务判成了单个叶子，计划无效，必须拆成多个可执行子项。",
+          "",
+          "【整体任务】" + truncate(state.task, 1500),
+          "【类型】" + state.type,
+          "【整体验收（原文，不得截断或改写）】" + (state.acceptance || "（未给出，按需求合理推断）"),
+          "",
+          "【交付物清单（必须逐条覆盖）】",
+          deliverables
+            .map(function (item, i) {
+              return i + 1 + ". " + item;
+            })
+            .join("\n"),
+          "",
+          "【要做的第二件事：拆成可执行子项】",
+          "要求输出至少 2 个可执行子项（leaf:true），每个子项负责一个交付物。",
+          "每个子项的 verify 必须可执行 / 可核对（命令、断言、文件路径、检查点、证据清单），并且至少覆盖上面一条交付物；",
+        ];
+        if (problem) lines.push("", "【上一次未通过】" + problem);
+        lines.push(
+          "",
+          "【要求】",
+          "1. 只输出一个 JSON 对象，不要解释、不要 Markdown 代码围栏；",
+          '2. 输出形如：{"leaf": false, "children": [{"title": "...", "goal": "...", "verify": "...", "leaf": true}, ...]}',
+          "3. 子项数量 >= 2，按依赖顺序排列；不允许使用省略号或占位符。",
+          "4. 子项合起来覆盖交付物清单的全部条目，不要重复父节点目标。"
+        );
+        return lines.join("\n");
+      }
+
+      function markDeliverableContractGap(check, reason) {
+        var single = flattenLeaves(state.tree)[0] || null;
+        var gaps = [
+          {
+            type: "single-leaf-multi-deliverable",
+            nodeId: single ? single.id : "root",
+            reason: reason || SINGLE_LEAF_MULTI_DELIVERABLE,
+            deliverableCount: check.deliverableCount,
+            missingDeliverables: (check.missingDeliverables || []).slice(0, 10),
+          },
+        ];
+        state.contractGap = {
+          gaps: gaps,
+          gapCount: gaps.length,
+          requirements: splitAcceptanceItems(state.acceptance).length,
+          at: Date.now(),
+        };
+        flattenLeaves(state.tree).forEach(function (item) {
+          item.contractGap = true;
+          item.overCap = false;
+          if (item.status !== "done" && item.status !== "fail") item.status = "pending";
+        });
+        state.steps.push({
+          agent: "planner",
+          label: "契约不足",
+          status: "fail",
+          detail:
+            "多交付物任务仍是单叶子：" +
+            check.deliverableCount +
+            " 条交付物没有被拆成 >=2 个可执行叶子，本轮不执行该叶子，run 最多 partial",
+        });
+      }
+
+      /**
+       * 规划入口校验：多交付物 + 单叶子 → 交付物清单 → 重拆。
+       * 返回 {ok:true} 表示计划可用；{ok:false} 表示已标 contract-gap（本轮不执行该叶子）；
+       * 解析失败终止规划时直接抛 AH_PLAN_ABORTED（由外层收口 partial）。
+       */
+      async function enforceDeliverableDecomposition() {
+        if (!state.tree) return { ok: true };
+        // 单句任务描述只是整体上下文，不单独算一条交付物（否则「任务 + 2 条验收」
+        // 会被误判成 3 条交付物）；任务里用编号 / 和 / 、 明确列出多项时才计入。
+        var taskItems = extractDeliverables(state.task, "");
+        var acceptanceItems = extractDeliverables("", state.acceptance);
+        var taskIsContextOnly = taskItems.length === 1 && !hasMultiDeliverableText(state.task);
+        var deliverables = (taskIsContextOnly ? [] : taskItems).concat(acceptanceItems);
+        var check = validateDecomposition(state.tree, deliverables, {
+          task: state.task,
+          acceptance: state.acceptance,
+          minDeliverables: DEFAULT_MIN_DELIVERABLES,
+        });
+        if (check.valid) return { ok: true };
+        if (check.reason !== SINGLE_LEAF_MULTI_DELIVERABLE) return { ok: true };
+
+        var single = flattenLeaves(state.tree)[0] || null;
+        state.deliverableGate = {
+          checked: true,
+          valid: false,
+          reason: check.reason,
+          deliverableCount: check.deliverableCount,
+          missingDeliverables: (check.missingDeliverables || []).slice(0, 10),
+          attempts: 0,
+          resolved: false,
+          at: Date.now(),
+        };
+        state.steps.push({
+          agent: "planner",
+          label: "交付物校验",
+          status: "done",
+          detail:
+            "检测到 " +
+            check.deliverableCount +
+            " 条交付物但计划只有 1 个叶子：先要求 planner 输出交付物清单，再要求拆成 >=2 个可执行子项",
+        });
+
+        // ---- 第一步：交付物清单（JSON 数组），复用解析失败的重试阶梯 ----
+        var listText = "";
+        try {
+          var listRes = await spawn("planner", deliverableListPrompt(single, deliverables));
+          listText = extractText(listRes && listRes.output);
+        } catch (e) {
+          if (isBudgetError(e)) {
+            markDeliverableContractGap(check, "budget-exhausted");
+            addWarning(state, "contract-deliverables", "交付物清单阶段调用预算耗尽：本轮不执行该叶子，resume 再试", {
+              nodeId: single ? single.id : null,
+              phase: "deliverable-list",
+            });
+            return { ok: false };
+          }
+          listText = "";
+        }
+
+        var listResolved;
+        try {
+          listResolved = await resolvePlannerOutputWithRetry({
+            text: listText,
+            node: single,
+            task: state.task,
+            spawn: async function (role, prompt) {
+              var r = await spawn(role, prompt);
+              return extractText(r && r.output);
+            },
+            retries: 2,
+            parse: parseDeliverableList,
+            retryPromptFor: function (strategy, last) {
+              return strategy === "repair-json" ? repairDeliverableListPrompt(last && last.raw) : minimalDeliverableListPrompt();
+            },
+            canRetry: function () {
+              return budget < budgetLimits.maxCalls && state.usage.calls < maxRunCalls;
+            },
+            onRetry: function (ev) {
+              state.steps.push({
+                agent: "planner",
+                label: "交付物清单解析重试",
+                status: "done",
+                detail:
+                  "strategy=" + ev.strategy + "（attempt " + ev.attempt + "），reason: " + (ev.detail || "parse-error"),
+              });
+            },
+          });
+        } catch (e) {
+          if (!isBudgetError(e)) throw e;
+          markDeliverableContractGap(check, "budget-exhausted");
+          addWarning(state, "contract-deliverables", "交付物清单解析重试时调用预算耗尽：本轮不执行该叶子，resume 再试", {
+            nodeId: single ? single.id : null,
+            phase: "deliverable-list",
+          });
+          return { ok: false };
+        }
+        if (!listResolved.ok) {
+          var attemptsUsed = listResolved.attempts || PLAN_PARSE_MAX_ATTEMPTS;
+          state.planningComplete = false;
+          state.planningFailed = {
+            reason: "parse-error",
+            nodeId: single ? single.id : "root",
+            detail: (listResolved.parsed && listResolved.parsed.detail) || listResolved.detail || "parse-error",
+            attempts: attemptsUsed,
+            phase: "deliverable-list",
+          };
+          addWarning(
+            state,
+            "parse-error",
+            "planner 连续 " +
+              attemptsUsed +
+              " 次交付物清单输出无法解析（reason: parse-error）：已终止规划；本轮不执行任何叶子，run 最多 partial",
+            {
+              nodeId: single ? single.id : "root",
+              reason: "parse-error",
+              phase: "deliverable-list",
+              fatal: true,
+              attempts: attemptsUsed,
+            }
+          );
+          state.steps.push({
+            agent: "planner",
+            label: "解析失败终止规划 " + (single ? single.id : "root"),
+            status: "fail",
+            detail:
+              "交付物清单连续 " +
+              attemptsUsed +
+              " 次无法解析（reason: parse-error）：不执行任何叶子，本轮收口 partial，可 resume 重试",
+          });
+          syncPlanState(state);
+          saveRuns();
+          var abortError = new Error(
+            "planner 连续 " + attemptsUsed + " 次交付物清单输出无法解析（reason: parse-error）：已终止规划"
+          );
+          abortError.code = "AH_PLAN_ABORTED";
+          throw abortError;
+        }
+        var listed =
+          listResolved.parsed && Array.isArray(listResolved.parsed.deliverables)
+            ? listResolved.parsed.deliverables
+            : [];
+        if (listed.length) {
+          var merged = [];
+          var seenDeliverable = new Set();
+          listed.concat(deliverables).forEach(function (item) {
+            var key = String(item).toLowerCase();
+            if (!key || seenDeliverable.has(key)) return;
+            seenDeliverable.add(key);
+            merged.push(item);
+          });
+          deliverables = merged;
+        }
+        state.deliverableGate.deliverables = deliverables.slice(0, 20);
+        state.deliverableGate.listResolvedAt = Date.now();
+        state.steps.push({
+          agent: "planner",
+          label: "交付物清单",
+          status: "done",
+          detail: deliverables.length + " 条：" + previewIds(deliverables, 6).text,
+        });
+
+        // ---- 第二步：>=2 个可执行子项，每个 verify 覆盖至少一条交付物 ----
+        var accepted = null;
+        var lastProblem = "";
+        var splitAttempts = 0;
+        for (var attempt = 0; attempt <= DELIVERABLE_SPLIT_RETRIES; attempt++) {
+          if (budget >= budgetLimits.maxCalls || state.usage.calls >= maxRunCalls) {
+            lastProblem = "调用预算耗尽，未能完成重拆";
+            break;
+          }
+          splitAttempts++;
+          var splitText = "";
+          try {
+            var splitRes = await spawn("planner", deliverableSplitPrompt(deliverables, lastProblem));
+            splitText = extractText(splitRes && splitRes.output);
+          } catch (e) {
+            if (isBudgetError(e)) {
+              state.deliverableGate.attempts = splitAttempts;
+              markDeliverableContractGap(check, "budget-exhausted");
+              addWarning(state, "contract-deliverables", "交付物拆分阶段调用预算耗尽：本轮不执行该叶子，resume 再试", {
+                nodeId: single ? single.id : null,
+                phase: "deliverable-split",
+              });
+              return { ok: false };
+            }
+            lastProblem = "planner 调用失败：" + truncate(errText(e), 140);
+          }
+          var splitParsed = parseNodePlanResult(splitText);
+          var splitCheck;
+          if (!splitParsed.ok) {
+            splitCheck = {
+              ok: false,
+              reason: "parse-error",
+              message: "输出无法解析为 JSON（" + splitParsed.detail + "）",
+            };
+          } else {
+            splitCheck = validateDeliverablePlan(splitParsed.plan, deliverables);
+          }
+          if (splitCheck.ok) {
+            accepted = splitParsed.plan;
+            break;
+          }
+          lastProblem = splitCheck.message;
+          state.deliverableGate.attempts = splitAttempts;
+          state.steps.push({
+            agent: "planner",
+            label: attempt === 0 ? "交付物拆分未通过" : "交付物拆分重试 " + splitAttempts,
+            status: "done",
+            detail: truncate(splitCheck.message, 200),
+          });
+        }
+
+        if (!accepted) {
+          state.deliverableGate.attempts = splitAttempts;
+          markDeliverableContractGap(check, lastProblem || "still-single-leaf");
+          addWarning(
+            state,
+            "contract-gap",
+            "计划契约不足：" +
+              check.deliverableCount +
+              " 条交付物仍是单叶子（" +
+              (lastProblem || "重拆后仍不符合 >=2 个可执行子项") +
+              "），本轮不执行该叶子，run 最多 partial",
+            {
+              gapCount: 1,
+              gaps: state.contractGap ? state.contractGap.gaps.slice(0, 5) : [],
+              resplitAttempted: true,
+              unresolvedLeaves: flattenLeaves(state.tree)
+                .map(function (item) {
+                  return item.id;
+                })
+                .slice(0, 10),
+            }
+          );
+          return { ok: false };
+        }
+
+        // 旧树只有一个包装叶子（P1）：先清空再按新子项建路径式 id（P1、P2…），
+        // 避免重拆后的叶子 id 从 P2 开始、和旧叶子混淆。
+        state.tree.children = [];
+        state.tree.increments = [];
+        var kids = buildChildren(state.tree, accepted.children);
+        if (kids.length < 2) {
+          markDeliverableContractGap(check, "build-children-failed");
+          addWarning(state, "contract-gap", "计划契约不足：交付物拆分后不足 2 个可执行叶子，本轮不执行", {
+            gapCount: 1,
+            resplitAttempted: true,
+          });
+          return { ok: false };
+        }
+        state.tree.leaf = false;
+        state.tree.children = kids;
+        state.tree.increments = [];
+        state.tree.degraded = "";
+        state.tree.weakContract = false;
+        state.tree.contractGap = false;
+        state.deliverableGate.resolved = true;
+        state.deliverableGate.attempts = splitAttempts;
+        state.deliverableGate.leafCount = kids.length;
+        state.deliverableGate.resolvedAt = Date.now();
+        state.steps.push({
+          agent: "planner",
+          label: "交付物拆分成功",
+          status: "done",
+          detail:
+            deliverables.length +
+            " 条交付物 → " +
+            kids.length +
+            " 个可执行叶子（每个 verify 覆盖至少一条交付物）",
+        });
+        syncPlanState(state);
+        saveRuns();
+        return { ok: true };
+      }
+
       // 失败叶子 3 次后的 ADaPT：当成子项目再拆一次，子节点执行成功则整节点 done。
       async function adaptSplitLeaf(leaf) {
         if (!state.replans || Number(state.replans.maxReplans) <= 0) return false;
@@ -2691,7 +3166,7 @@ export function apply(ctx, config) {
         if (!ids.length) return [];
         var wanted = new Set(ids);
         return flattenLeaves(state.tree).filter(function (leaf) {
-          return wanted.has(leaf.id) && leaf.status === "pending" && !leaf.overCap && !leaf.contractGap;
+          return wanted.has(leaf.id) && leaf.status === "pending" && !leaf.overCap && !leaf.contractGap && !leaf.qualityGap;
         });
       }
 
@@ -2908,6 +3383,10 @@ export function apply(ctx, config) {
                 detail: finalCap.cap + " 个；超出 " + finalCap.over.length + " 个保留 pending",
               });
             }
+            // P2：规划入口（planner 返回后、执行前）接到交付物拆分校验。
+            // 多交付物却被判成单叶子时，先让 planner 交交付物清单再重拆；
+            // 仍不达标则标 contract-gap，本轮不执行该叶子（executor 零调用）。
+            await enforceDeliverableDecomposition();
           }
           syncPlanState(state);
           saveRuns();
@@ -3007,6 +3486,341 @@ export function apply(ctx, config) {
         // P1-A：重拆同样走「修复 JSON → 极简提示」重试阶梯（子规划事件只记录、不回写主树）。
         function noteSubPlannerEvent(ev) {
           subPlannerEvent(ev, "contract-resplit");
+        }
+
+        // ===================== P3：计划质量门禁 =====================
+        // 规划完成后按 computePlanQuality 打分（coverage / granularity / dependency /
+        // verifiability 四维加权 0-1）。低于阈值时在 maxReplans 预算内要求 planner 重拆；
+        // 重拆后仍低 → 标「质量不足」，本轮不执行对应叶子、run 最多 partial。
+        function qualityDimensionsText(dimensions) {
+          return PLAN_QUALITY_DIMENSIONS.map(function (key) {
+            return key + "=" + dimensions[key];
+          }).join(" / ");
+        }
+
+        function markPlanQualityGap(quality) {
+          var leaves = flattenLeaves(state.tree);
+          leaves.forEach(function (leaf) {
+            leaf.qualityGap = true;
+            leaf.overCap = false;
+            if (leaf.status !== "done" && leaf.status !== "fail") leaf.status = "pending";
+          });
+          state.planQuality = Object.assign({}, state.planQuality || {}, {
+            score: quality.score,
+            dimensions: quality.dimensions,
+            gaps: quality.gaps.slice(0, 12),
+            gapCount: quality.gaps.length,
+            threshold: quality.threshold,
+            passed: false,
+            qualityGap: true,
+            leaves: leaves.map(function (leaf) { return leaf.id; }).slice(0, 10),
+            at: Date.now(),
+          });
+          var firstGap = quality.gaps[0] || null;
+          addWarning(
+            state,
+            "plan-quality",
+            "计划质量不足：score=" +
+              quality.score +
+              " < 阈值 " +
+              quality.threshold +
+              "（" +
+              (firstGap ? firstGap.dimension : "?") +
+              "）：" +
+              (firstGap ? firstGap.detail : "计划不满足质量门禁") +
+              "；本轮不执行对应叶子，run 最多 partial",
+            {
+              score: quality.score,
+              threshold: quality.threshold,
+              dimensions: quality.dimensions,
+              gaps: quality.gaps.slice(0, 5),
+              resplitAttempts: state.planQuality.resplitAttempts || 0,
+              maxReplans: state.planQuality.maxAttempts || 0,
+              unresolvedLeaves: state.planQuality.leaves,
+            }
+          );
+          state.steps.push({
+            agent: "planner",
+            label: "质量不足",
+            status: "fail",
+            detail:
+              "计划质量 score=" +
+              quality.score +
+              " < 阈值 " +
+              quality.threshold +
+              "：" +
+              (firstGap ? firstGap.detail : "计划不满足质量门禁") +
+              "（run 最多只能 partial）",
+          });
+          if (leaves.length) {
+            state.steps.push({
+              agent: "planner",
+              label: "跳过低质量叶子",
+              status: "done",
+              detail:
+                previewIds(leaves.map(function (leaf) { return leaf.id; }), 10).text +
+                " 本轮不执行（质量不足）",
+            });
+          }
+          syncPlanState(state);
+          saveRuns();
+        }
+
+        // 低分重拆：一次 planner 调用（解析失败再走一次修复阶梯），把 root.children 换成
+        // 新的可执行子项；返回 {ok}，失败不破坏原计划（buildChildren 成功后才回写）。
+        async function resplitLowQualityPlan(quality) {
+          var leafLines = flattenLeaves(state.tree)
+            .map(function (leaf) {
+              return "- " + leaf.id + "：" + leaf.goal + "（验收：" + leaf.verify + "）";
+            })
+            .join("\n");
+          var gapLines = quality.gaps
+            .slice(0, 8)
+            .map(function (gap) {
+              return "- [" + gap.dimension + "] " + gap.detail;
+            })
+            .join("\n");
+          var prompt = [
+            "你是 AutoHarness 的递归 planner。当前计划质量不达标，请按整体任务 / 验收重新拆一次，拆到每个叶子都能一次执行并验证。",
+            "",
+            "【整体任务】" + truncate(state.task, 1200),
+            "【类型】" + state.type,
+            "【整体验收（原文，不得截断或改写）】" + (state.acceptance || "（未给出，按需求合理推断）"),
+            "",
+            "【当前计划（" + quality.leafCount + " 个叶子）】",
+            leafLines || "（无）",
+            "",
+            "【质量缺口（score=" + quality.score + "，阈值 " + quality.threshold + "）】",
+            gapLines || "（无）",
+            "",
+            "【必须做到的】",
+            "1. 叶子合起来覆盖全部交付物 / 整体验收的每一项；",
+            "2. 每个叶子一次可执行（goal 只做一件事），verify 必须含可执行命令或可核对产物；",
+            "3. 按依赖顺序排列；有先后依赖时用「先 / 然后 / 最后」写清顺序；",
+            "4. 只输出一个 JSON 对象：",
+            '   {"leaf": false, "children": [{"title": "...", "goal": "...", "verify": "...", "leaf": true}, ...]}',
+            "5. 子项数量 >= 2；不允许省略号或占位符。",
+          ].join("\n");
+          var text = "";
+          try {
+            var res = await spawn("planner", prompt);
+            text = extractText(res && res.output);
+          } catch (e) {
+            if (isBudgetError(e)) return { ok: false, reason: "budget" };
+            addWarning(state, "plan-quality", "计划质量重拆失败：" + errText(e) + "（保持原计划）", {
+              score: quality.score,
+            });
+            return { ok: false, reason: "spawn-error" };
+          }
+          var parsed = parseNodePlanResult(text);
+          if (!parsed.ok && budget < budgetLimits.maxCalls && state.usage.calls < maxRunCalls) {
+            var resolved = await resolvePlannerOutputWithRetry({
+              text: text,
+              node: state.tree,
+              task: state.task,
+              spawn: async function (role, retryPrompt) {
+                var r = await spawn(role, retryPrompt);
+                return extractText(r && r.output);
+              },
+              retries: 1,
+              onRetry: function (ev) {
+                state.steps.push({
+                  agent: "planner",
+                  label: "质量重拆解析重试",
+                  status: "done",
+                  detail: "strategy=" + ev.strategy + "（attempt " + ev.attempt + "），reason: " + (ev.detail || "parse-error"),
+                });
+              },
+            });
+            if (resolved.ok) parsed = resolved.parsed;
+          }
+          if (!parsed.ok) {
+            state.steps.push({
+              agent: "planner",
+              label: "质量重拆失败",
+              status: "fail",
+              detail: "planner 输出无法解析（reason: parse-error）",
+            });
+            return { ok: false, reason: "parse-error" };
+          }
+          var children =
+            parsed.plan && parsed.plan.leaf !== true && Array.isArray(parsed.plan.children)
+              ? parsed.plan.children
+              : [];
+          if (children.length < 2) {
+            state.steps.push({
+              agent: "planner",
+              label: "质量重拆未拆开",
+              status: "fail",
+              detail: "planner 仍返回单叶子或不足 2 个可执行子项",
+            });
+            return { ok: false, reason: "still-coarse" };
+          }
+          // 只接受「可执行子项」；leaf:false 的子项没有展开，不能直接当叶子交给 executor。
+          var notExecutable = children.filter(function (spec) {
+            return spec && typeof spec === "object" && spec.leaf === false;
+          }).length;
+          if (notExecutable) {
+            state.steps.push({
+              agent: "planner",
+              label: "质量重拆未拆开",
+              status: "fail",
+              detail: "重拆结果里有 " + notExecutable + " 个子项仍是 leaf:false（未拆到可执行叶子）",
+            });
+            return { ok: false, reason: "not-executable" };
+          }
+          var parent = { id: (state.tree && state.tree.id) || "root", children: [] };
+          var kids = buildChildren(parent, children);
+          if (kids.length < 2) {
+            state.steps.push({
+              agent: "planner",
+              label: "质量重拆未拆开",
+              status: "fail",
+              detail: "重拆结果没有形成可执行子项",
+            });
+            return { ok: false, reason: "build-failed" };
+          }
+          var before = flattenLeaves(state.tree).length;
+          state.tree.children = kids;
+          state.tree.increments = [];
+          state.tree.leaf = false;
+          state.tree.degraded = "";
+          state.tree.weakContract = false;
+          state.tree.contractGap = false;
+          state.tree.qualityGap = false;
+          state.tree.status = "pending";
+          state.tree.children.forEach(function walk(node) {
+            node.qualityGap = false;
+            node.contractGap = false;
+            node.overCap = false;
+            if (node.status !== "done" && node.status !== "fail") node.status = "pending";
+            (node.children || []).forEach(walk);
+          });
+          state.planQuality = Object.assign({}, state.planQuality || {}, {
+            leafCount: flattenLeaves(state.tree).length,
+          });
+          state.steps.push({
+            agent: "planner",
+            label: "质量重拆成功",
+            status: "done",
+            detail: "按质量缺口重拆：" + before + " 个叶子 → " + flattenLeaves(state.tree).length + " 个可执行叶子",
+          });
+          syncPlanState(state);
+          saveRuns();
+          return { ok: true };
+        }
+
+        async function enforcePlanQuality() {
+          var quality = computePlanQuality(state.tree, {
+            task: state.task,
+            acceptance: state.acceptance,
+            threshold: runPlanQualityThreshold,
+          });
+          // 门禁范围：至少 2 条交付物才判定拆解质量。单交付物任务没有「拆分」可谈，
+          // 不因为验收描述偏文字化就把整个 run 挡在执行前（质量分仍落库，供面板查看）。
+          var enforceable = quality.deliverables.length >= 2;
+          state.planQuality = {
+            score: quality.score,
+            dimensions: quality.dimensions,
+            gaps: quality.gaps.slice(0, 12),
+            gapCount: quality.gaps.length,
+            weights: quality.weights,
+            threshold: quality.threshold,
+            passed: quality.passed,
+            enforced: enforceable,
+            qualityGap: false,
+            resplitAttempts: 0,
+            maxAttempts: Number(maxReplans) || 0,
+            leafCount: quality.leafCount,
+            at: Date.now(),
+          };
+          // 新一次评估：先清掉上一轮留下的 qualityGap 标记（resume 后重新判定）。
+          flattenLeaves(state.tree).forEach(function (leaf) {
+            leaf.qualityGap = false;
+          });
+          state.steps.push({
+            agent: "planner",
+            label: "计划质量 " + quality.score,
+            status: quality.passed ? "done" : "fail",
+            detail:
+              "score=" +
+              quality.score +
+              "（阈值 " +
+              quality.threshold +
+              "）· " +
+              qualityDimensionsText(quality.dimensions) +
+              (enforceable ? "" : " · 交付物不足 2 条，本轮不做质量门禁"),
+          });
+          if (quality.passed || !enforceable) {
+            syncPlanState(state);
+            saveRuns();
+            return { ok: true, quality: quality };
+          }
+          while (state.planQuality.resplitAttempts < state.planQuality.maxAttempts) {
+            if (budget >= budgetLimits.maxCalls || state.usage.calls >= maxRunCalls) {
+              addWarning(
+                state,
+                "plan-quality",
+                "计划质量重拆前调用预算已用尽：质量不足保持，本轮不执行低质量叶子",
+                { score: quality.score, threshold: quality.threshold }
+              );
+              break;
+            }
+            state.planQuality.resplitAttempts++;
+            state.steps.push({
+              agent: "planner",
+              label: "质量重拆",
+              status: "done",
+              detail:
+                "score=" +
+                quality.score +
+                " < 阈值 " +
+                quality.threshold +
+                "：第 " +
+                state.planQuality.resplitAttempts +
+                " / " +
+                state.planQuality.maxAttempts +
+                " 次（受 maxReplans 约束）",
+            });
+            saveRuns();
+            var resplit = await resplitLowQualityPlan(quality);
+            if (!resplit.ok) continue;
+            quality = computePlanQuality(state.tree, {
+              task: state.task,
+              acceptance: state.acceptance,
+              threshold: runPlanQualityThreshold,
+            });
+            Object.assign(state.planQuality, {
+              score: quality.score,
+              dimensions: quality.dimensions,
+              gaps: quality.gaps.slice(0, 12),
+              gapCount: quality.gaps.length,
+              threshold: quality.threshold,
+              passed: quality.passed,
+              leafCount: quality.leafCount,
+              at: Date.now(),
+            });
+            state.steps.push({
+              agent: "planner",
+              label: "重拆后质量 " + quality.score,
+              status: quality.passed ? "done" : "fail",
+              detail:
+                "score=" + quality.score + "（阈值 " + quality.threshold + "）· " + qualityDimensionsText(quality.dimensions),
+            });
+            if (quality.passed) break;
+          }
+          if (!quality.passed) {
+            markPlanQualityGap(quality);
+            return { ok: false, quality: quality };
+          }
+          syncPlanState(state);
+          saveRuns();
+          return { ok: true, quality: quality };
+        }
+
+        // P3 门禁调用点：契约不足时不再重复评估（先修契约），质量不足按同样的方式收口。
+        if (state.tree && !state.contractGap) {
+          await enforcePlanQuality();
         }
 
         async function resplitContractLeaves(leaves) {
@@ -3292,7 +4106,7 @@ export function apply(ctx, config) {
               detail:
                 "VERDICT: " +
                 verdict +
-                "｜" +
+                "，" +
                 truncate(vText.replace(/^\s*VERDICT:\s*(?:PASS|FAIL)[^\n]*\n?/i, ""), 140),
             });
 
@@ -3378,6 +4192,20 @@ export function apply(ctx, config) {
                 addWarning(state, "contract-gap-skipped", "契约不足的叶子本轮不执行：占位/空泛契约无法验收", {
                   leaves: flattenLeaves(state.tree)
                     .filter(function (leaf) { return leaf.contractGap; })
+                    .map(function (leaf) { return leaf.id; })
+                    .slice(0, 10),
+                });
+              }
+              return false;
+            }
+            // P3：计划质量不足的叶子本轮同样不执行（run 最多 partial）；
+            // resume 后重新评分，质量达标才清掉标记继续跑。
+            if (node.qualityGap) {
+              if (!state.qualitySkippedShown) {
+                state.qualitySkippedShown = true;
+                addWarning(state, "plan-quality-skipped", "计划质量不足的叶子本轮不执行：低质量计划不交给 executor", {
+                  leaves: flattenLeaves(state.tree)
+                    .filter(function (leaf) { return leaf.qualityGap; })
                     .map(function (leaf) { return leaf.id; })
                     .slice(0, 10),
                 });
@@ -3647,6 +4475,7 @@ export function apply(ctx, config) {
         var fullyDone =
           state.tree.status === "done" &&
           !state.contractGap &&
+          !(state.planQuality && state.planQuality.qualityGap) &&
           !state.replanExhausted &&
           acceptanceResult.passed !== false &&
           !budgetExhausted;
@@ -3672,7 +4501,11 @@ export function apply(ctx, config) {
           acceptancePassed: acceptanceResult.passed,
           autoResume: state.autoResume,
           contractGap: state.contractGap || null,
-          // P1-B：重规划计数 / 记录（面板与工具输出同源：replans + revisions）。
+          // P2：交付物拆分校验结果（检查 / 清单 / 重试次数 / 是否已拆成功）。
+          deliverableGate: state.deliverableGate || null,
+          // P3：计划质量（score / dimensions / gaps / 阈值 / 重拆次数 / 是否质量不足）。
+          planQuality: state.planQuality || null,
+          planQualityThreshold: runPlanQualityThreshold,
           replans: state.replans,
           revisions: state.revisions || [],
           revisionCount: (state.revisions || []).length,
@@ -3712,6 +4545,9 @@ export function apply(ctx, config) {
             costModel: state.costModel,
             acceptancePassed: false,
             contractGap: state.contractGap || null,
+            deliverableGate: state.deliverableGate || null,
+            planQuality: state.planQuality || null,
+            planQualityThreshold: runPlanQualityThreshold,
             planningFailed: state.planningFailed || null,
             replans: state.replans,
             revisions: state.revisions || [],
@@ -3800,6 +4636,7 @@ export function apply(ctx, config) {
           "续跑：run 带执行租约 lease {owner, expiresAt}，同一 run 并发 resume 只有一个能执行，另一个得到 409；落盘先写临时文件再 rename，进程中断不会留下半个 JSON。partial 后自动 resume 失败/pending 叶子，最多 autoResume.maxRounds 轮（默认 2，设 0 关闭），受 maxRunCalls 约束，不重跑 done。",
           "预算：单次执行总子代理调用默认 90 次、最大深度默认 5 层；规划最多用 40%，规划期粗上限默认约 27 个叶子。规划结束后按实际调用数与每叶成本除数重算最终上限：除数 = clamp(ewmaCallsPerLeaf, 2, 8)，每叶结束按实际 calls 更新 EWMA 并落库 costModel（含样本数与除数来源）；实测成本升高时执行中动态收紧上限，多出的叶子保持 pending。planner 给多少子项就收多少，不截断（>8 个或叶子超上限都会记 warning）。",
           "契约：planner 输出无法解析时不静默当叶子 —— 先按「修复 JSON」重试一次，仍失败再用极简提示（只要求输出 JSON 数组/对象）重试一次；三次都失败就终止规划，不执行任何占位叶子（executor 零调用），run 收口 partial/error，可 resume 重新规划。executeNode 也拒绝执行带 degraded=parse-error 的叶子。深度到限被迫当叶子且 goal/verify 缺少可执行命令或可核对产物迹象时标 weakContract 并记 warning。plan gate 发现占位叶子（goal/verify 为 \"...\"、空、纯占位词）时先重拆一次（要求给出可执行叶子）；仍占位则标契约不足、本轮不执行这些占位叶子，run 最多 partial。",
+          "计划质量门禁（planQuality）：规划完成后按 coverage（交付物被叶子覆盖比例）/ granularity（叶子一次可执行）/ dependency（顺序依赖清楚）/ verifiability（verify 可执行）四维各 0-1 加权成 0-1 总分（阈值默认 0.6，config.planQualityThreshold / 配置文件 / AH_PLAN_QUALITY_THRESHOLD 可覆盖）。低于阈值在 maxReplans 预算内触发重拆；重拆后仍低则标『质量不足』、本轮不执行对应叶子、run 最多 partial。state.planQuality 与工具输出带 score / dimensions / gaps。",
           "迭代重规划（replan checkpoint）：每个叶子结束后带原 acceptance + 已完成产物摘要（路径/结论）+ 失败原因评估剩余计划是否仍成立，必要时增/删/改/重排剩余节点（已完成 done 节点不动）；新增的 leaf:false 节点按惰性规划展开（先规划下一层再执行）。state.revisions 记录每次修订（reason/at/changes/triggerLeaf），面板显示「已重规划 N 次」与最近原因。失败叶子 3 次后若深度/预算允许，把它当子项目再拆（ADaPT）执行子叶子，仍失败才标 fail。maxReplans 默认 3（config.replan.maxReplans / AH_MAX_REPLANS，0 = 关闭），replan 调用计入 usage 并受 maxRunCalls 约束；需要的修订被上限挡住时停止修订、run 最多 partial，不死循环。",
           "支持 cwd 指定子代理工作目录（用于改造外部项目）；支持 resume 传已有 runId 续跑，跳过已完成子树，旧格式 run 会自动迁移后继续。",
           "何时用：任务复杂、可递归拆解、需要客观验收（跑测试、查产出）。何时不用：一句话能答完的、纯聊天、不需要验证的。",

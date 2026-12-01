@@ -21,6 +21,8 @@ It is a practical implementation of the ideas behind **Harness-of-Harness** (see
 
 - **One tool, whole loop** — `autoharness_run` plans, executes, verifies and retries; the caller just gets a `runId`, the plan and every step.
 - **Recursive breakdown** — the planner repeatedly asks "is this node small enough to execute and verify in one shot?"; it either returns a leaf with a concrete `verify` contract (a command, an assertion, a checklist item) or children to recurse into. It stops at depth 5, a 36-call planning budget, or the estimated leaf cap, and keeps everything it has already planned.
+- **Multi-deliverable plans must split（多交付物强制拆解）** — when the task/acceptance lists several deliverables but the plan collapsed to a single leaf, the plan gate asks the planner for an explicit deliverable list, then asks it to re-split into at least 2 executable children (2 retries). If it still stays a single leaf, the leaf is marked `contract-gap` and not executed this run (executor zero calls), so the run ends at most `partial`.
+- **Plan quality gate（planQuality）** — after planning, `computePlanQuality` scores the plan 0–1 over `coverage` / `granularity` / `dependency` / `verifiability`. Below the threshold (default `0.6`) the planner re-splits within the `maxReplans` budget; if it is still below, the low-quality leaves are marked and skipped this run, and the score, dimensions, gaps and threshold are shown in the tool output, `/state` and the panel.
 - **Independent verification** — the verifier is a fresh subagent that must actually run the check and answer `VERDICT: PASS|FAIL`, with a per-task-type scoring rubric (`code`, `doc`, `research`, `data`, `design`, `manual`).
 - **Reflect-and-repair** — up to 3 attempts per leaf; a failure produces a reflector diagnosis that is fed into the "fix" prompt.
 - **Resumable** — `resume: "<runId>"` continues a run from its first unfinished leaf (after a timeout, a crash or a DSH restart); older two-level runs are migrated to leaf children automatically.
@@ -99,9 +101,9 @@ The agent calls:
 
 | Page | What it shows |
 |---|---|
-| Home | Currently running task, totals, success rate, recent tasks (leaf progress, duration, failures, warnings), **查看进度 →** |
-| Task list | Runs grouped into running / done / failed-or-interrupted, with status, leaf and step counts, current leaf, time, a leaf progress bar, duration, failed and warning counts, two-step delete |
-| Task detail | Full task text, acceptance criteria, leaf progress card (done/total, %, current leaf, duration, failures, warnings), pass counters, recursive plan tree (each leaf with its verify contract), flattened plan, execution trace (planner / executor / verifier / reflector), failure + reason + manual resume card for `error`/`partial` runs, error + stack, delete |
+| Home | Currently running task, totals, success rate, recent tasks (leaf progress, duration, failures, warnings, plan-quality `planQuality` line), **查看进度 →** |
+| Task list | Runs grouped into running / done / failed-or-interrupted, with status, leaf and step counts, current leaf, time, a leaf progress bar, duration, failed and warning counts, the plan-quality line, two-step delete |
+| Task detail | Full task text, acceptance criteria, leaf progress card (done/total, %, current leaf, duration, failures, warnings), pass counters, plan quality (`计划质量 <score> · 阈值 <t> · 维度 … · 主要缺口 …`), recursive plan tree (each leaf with its verify contract, plus `质量不足` markers), flattened plan, execution trace (planner / executor / verifier / reflector), failure + reason + manual resume card for `error`/`partial` runs, error + stack, delete |
 | Guide | In-app explanation of the five-stage flow and core concepts |
 
 Runs left in `planning` / `executing` when DSH stops are marked `interrupted` on the next start, so the panel never shows a phantom "running" task. Polling follows the selected run and stops as soon as the run ends; the task list distinguishes loading, empty and failed states (with a retry button), and the home recent list distinguishes loading from empty.
@@ -153,6 +155,47 @@ actual call count into `run.costModel` (`ewmaCallsPerLeaf`, `samples`, `divisor`
 `divisorSource`) with an EWMA coefficient of `0.3`; the model is persisted with the run
 and the measured cap is exposed as `run.dynamicLeafCap`. The model is per run, so a new
 plan starts from the default divisor `2` and stays reproducible.
+
+## Multi-deliverable plans and plan quality（多交付物与计划质量）
+
+Both checks run at the planning gate, before any executor call.
+
+**Multi-deliverable enforcement.** Deliverables are extracted from `task` and
+`acceptance` (newlines, `；`/`;`, numbered list prefixes, and `和/以及/分别/、`
+when every segment is a concrete action). If the whole tree has exactly one leaf
+while at least 3 deliverables (or a multi-action sentence) were found, the plan
+is invalid: the planner is asked once for a JSON deliverable list, then up to 2
+times to re-split into **≥ 2 executable children** with non-empty `verify` that
+covers every deliverable. A successful split replaces the single leaf; a failed
+one marks the run `contract-gap`, keeps the leaf `pending` (not executed) and
+records a `contract-deliverables` / `contract-gap` warning. `state.deliverableGate`
+keeps the check result, the deliverable list, the attempt count and
+`resolved`.
+
+**Plan quality gate.** `computePlanQuality` returns a 0–1 score with four
+weighted dimensions: `coverage` 0.4, `granularity` 0.25, `dependency` 0.2,
+`verifiability` 0.15, plus `gaps[]` entries such as `uncovered-deliverable`,
+`coarse-leaf`, `bad-dependency` and `unverifiable-leaf`. The gate applies when at
+least 2 deliverables were found (a single-deliverable task has nothing to
+split); the score is still recorded when the gate is off. Below the threshold the
+planner re-splits up to `maxReplans` times; if the score is still below, every
+leaf gets `qualityGap`, stays `pending`, a `plan-quality` warning and a
+「质量不足」 step are recorded, and the run ends at most `partial`.
+
+| Setting | Default | Override |
+|---|---|---|
+| `planQualityThreshold` | `0.6` | plugin config `planQualityThreshold` / `planQuality.threshold`, `~/.dsh/autoharness-config.json`, or `AH_PLAN_QUALITY_THRESHOLD` |
+| Re-split budget | `maxReplans` (default `3`) | `config.replan.maxReplans` / `AH_MAX_REPLANS` (`0` disables re-splitting) |
+
+Threshold resolution order is plugin config > config file > environment >
+default, and values are clamped to `[0, 1]`. `run.planQuality` /
+`state.planQuality` holds `score`, `dimensions`, `weights`, `gaps`, `gapCount`,
+`threshold`, `passed`, `enforced`, `qualityGap`, `resplitAttempts`,
+`maxAttempts`, `leafCount` and `at`; `run.planQualityThreshold` is the effective
+threshold. The tool output prints one `计划质量：<score> / 阈值 <t>` line with the
+four dimensions plus the top gaps, and the panel shows the same line on the home
+card, the task list and the task detail (older runs without `planQuality` render
+nothing extra).
 
 ## Lease and concurrent resume
 
@@ -240,6 +283,8 @@ run.status    = done | partial          (run never becomes "fail")
 - Every role is a **fresh subagent** (`startActivation` + `delivery: "caller"`); no cross-turn context leaks into the next role.
 - Planning and execution share a budget of 90 subagent calls: planning may use at most 36 (40%), max depth is 5, and the **planning-time coarse** leaf cap is `(90 - 36) / 2 = 27`. After planning, the final cap is recomputed from the calls actually used: `max(1, floor((90 - planningCalls) / 2))` — up to 44 when `planningCalls ≥ 1` (45 is only the theoretical value when `planningCalls = 0`), so 28 leaves planned in one call all run in one pass. Leaves above the final cap get `overCap: true` and stay `pending` — they are **not executed in this run**, so the run ends as `partial` with a warning. `resume` starts with a fresh budget, clears `overCap`, and executes those leaves. If execution still runs out of budget mid-run, remaining non-over-cap leaves are kept as `pending`, the run ends as `partial`, and an `execution-budget` warning is recorded instead of an error. Done runs keep their historical warnings in the detail view; the task-list badge is only shown for non-done runs.
 - Planner output is never truncated: 6 children means 6 children; more than 8 or more than the leaf cap only records a warning (over-cap leaves stay `pending` with `overCap`, nothing is dropped).
+- **Multi-deliverable gate (P2):** a single-leaf plan for a multi-deliverable task is rejected before execution. The gate asks for a deliverable list, then (up to 2 retries) for ≥ 2 executable children covering every deliverable; if that fails the leaf is `contract-gap` and stays `pending`, and `state.deliverableGate` records the check, the list and the attempt count.
+- **Plan quality gate (P3):** the plan is scored 0–1 (`coverage` 0.4, `granularity` 0.25, `dependency` 0.2, `verifiability` 0.15). Below `planQualityThreshold` (default `0.6`) it re-splits within `maxReplans`; a still-low plan marks every leaf `qualityGap`, records a `plan-quality` warning, skips those leaves and ends the run at most `partial`. `state.planQuality` / tool output / panel carry `score`, `dimensions`, `gaps` and the threshold.
 - State is written to disk after meaningful steps (including each planning split), which is what makes `resume` possible. Legacy runs with `phases[].increments` are migrated to leaf children on resume.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the data model, statuses and verification strategies.
@@ -255,17 +300,18 @@ Not implemented (kept in [docs/DESIGN.md](docs/DESIGN.md) as the original design
 No build step: the host half is plain ESM (`index.js`), the client half is a browser module (`client.js`) loaded by the DSH client loader.
 
 ```bash
-npm test          # plan tree + integration + self-iteration loop + panel + host route + verdict + responsive/a11y harnesses
+npm test          # plan tree + plan gate + decomposition/plan quality + integration + self-iteration + panel + host route + verdict + responsive/a11y harnesses
 npm run preview   # render the detail page to test/out/run-detail.html
 ```
 
 | Test | Covers |
 |---|---|
 | `test/plan-tree.mjs` | Pure plan-tree logic with a scripted fake planner: parse aliases/fences/arrays, leaf-vs-split decision, depth/budget/leaf-cap stops, no truncation, id uniqueness, status rollup, legacy migration, panel view (no duplicated leaf id) |
-| `test/plan-gate.mjs` | B2/B5 contract visibility: `parseNodePlanResult` returns `reason: "parse-error"`, unparseable planner output degrades with a warning + step + `degraded` flag, depth-limited weak contracts (`weakContract` / `depth-leaf-weak`), plan gate placeholder / parse-degraded gaps, one re-split attempt, unresolved placeholder leaves are not executed and the run stays `partial` |
+| `test/plan-gate.mjs` | B2/B5 contract visibility: `parseNodePlanResult` returns `reason: "parse-error"`, unparseable planner output degrades with a warning + step + `degraded` flag, depth-limited weak contracts (`weakContract` / `depth-leaf-weak`), plan gate placeholder / parse-degraded gaps, one re-split attempt, unresolved placeholder leaves are not executed and the run stays `partial`; P2/P3 gates: single-leaf multi-deliverable plan → `contract-gap` with deliverable list + re-split, plan-quality re-split, still-low score marks `qualityGap` leaves and skips them |
+| `test/decomposition.mjs` | Pure decomposition/quality helpers: deliverable extraction (newlines, `；`, numbering, `和/以及/分别/、`), `hasMultiDeliverableText`, `validateDecomposition` (accepts root / `{tree}` / `phases`), deliverable-list parsing (JSON array, code fences, surrounding prose, wrapped object), `validateDeliverablePlan` (≥ 2 executable children, non-empty `verify`, coverage), `computePlanQuality` (four weighted dimensions, gaps, threshold override/flip, coarse leaf, bad deps, empty tree), threshold normalization and weights summing to 1 |
 | `test/budget-cost.mjs` | B3/B4 budget and cost model: config > file > env > default precedence, clamps (calls 20–600, depth 2–8, planBudget ≤ 0.5 × calls, maxLeaves), effective values in tool output / `/state` / list route / panel, EWMA per-leaf cost with divisor 2–8 persisted in `run.costModel`, final vs measured leaf caps |
 | `test/integration-recursive.mjs` | Real `autoharness_run` loop with fake subagents: recursive split → serial leaf execution, sibling failure does not block, rollup → run status, over-cap leaves skipped then completed on resume, execution-budget exhaustion keeps pending leaves, resume skips done, legacy migration, half-tree replanning, `syncPlanState` panel derivation |
-| `test/panel-harness.mjs` | Panel rendering and navigation with a minimal React shim + fake `fetch`: task list, done/running/error/interrupted/tree detail, no duplicate leaf row, polling does not overwrite the selected run, back navigation; empty-task / HTTP 409 / network error / waiting / auto-jump wizard states; two-step delete; loading and empty list placeholders; leaf progress fixtures (list + detail); polling stays active only for live runs |
+| `test/panel-harness.mjs` | Panel rendering and navigation with a minimal React shim + fake `fetch`: task list, done/running/error/interrupted/tree detail, no duplicate leaf row, polling does not overwrite the selected run, back navigation; empty-task / HTTP 409 / network error / waiting / auto-jump wizard states; two-step delete; loading and empty list placeholders; leaf progress fixtures (list + detail); plan-quality line (`planQuality`: score, threshold, dimensions, gaps, `质量不足`) and its absence on legacy runs; polling stays active only for live runs |
 | `test/host-routes.mjs` | Host web routes with a temp `HOME` copy of the run file: route registration, list/detail, 404, startup `interrupted` marking, file left untouched elsewhere |
 | `test/self-iteration.mjs` | Self-iteration loop with fake subagents: plan gate marks placeholder/uncovered contracts as `contract-gap`, run-level acceptance keeps a half-done run `partial`, `usage.calls/byRole/elapsedMs` and `maxRunCalls` cut-off, concurrent `resume` returns 409 and executes once, usage accumulates across resume, bounded auto-resume (≤2 rounds, never reruns done leaves) |
 | `test/verdict.mjs` | `judgeVerdict` regression cases (VERDICT line, MAIN_EXIT, negative tests, no VERDICT → FAIL) |

@@ -345,6 +345,50 @@ window.__ModuleLoader__.load({
         " · userCorrections " + (m.userCorrections || 0);
     }
 
+    // P6：计划质量总分 + 主要缺口（与 metrics / revisions 同源，都从 run 上读）。
+    // gaps 可能是字符串，也可能是 {dimension, detail, type} 对象；只展示前 2 条。
+    // 旧 run 没有 planQuality 时返回空串，面板不渲染这一行（保持原样）。
+    function planQualityText(run) {
+      var pq = run && run.planQuality;
+      if (!pq || typeof pq !== "object") return "";
+      var score = typeof pq.score === "number" && isFinite(pq.score) ? pq.score : null;
+      if (score === null) return "";
+      var round2 = function (n) { return Math.round(n * 100) / 100; };
+      var text = "计划质量 " + round2(score);
+      if (typeof pq.threshold === "number" && isFinite(pq.threshold)) {
+        text += " · 阈值 " + round2(pq.threshold);
+        if (pq.passed === false) text += "（未达阈值）";
+      } else if (pq.passed === false) {
+        text += " · 未达阈值";
+      }
+      if (pq.enforced === false) text += " · 未启用门禁";
+      if (pq.qualityGap) text += " · 质量不足（本轮未执行低质量叶子）";
+      var dims = pq.dimensions && typeof pq.dimensions === "object" ? pq.dimensions : null;
+      if (dims) {
+        var dimText = [];
+        ["coverage", "granularity", "dependency", "verifiability"].forEach(function (k) {
+          if (typeof dims[k] === "number" && isFinite(dims[k])) dimText.push(k + " " + round2(dims[k]));
+        });
+        if (dimText.length) text += " · 维度 " + dimText.join(" / ");
+      }
+      var gaps = Array.isArray(pq.gaps) ? pq.gaps : [];
+      if (gaps.length) {
+        var gapText = [];
+        gaps.slice(0, 2).forEach(function (g) {
+          if (g == null) return;
+          if (typeof g === "string") { gapText.push(g); return; }
+          if (typeof g === "number" || typeof g === "boolean") { gapText.push(String(g)); return; }
+          if (typeof g !== "object") return;
+          var detail = g.detail || g.message || g.type || "";
+          gapText.push((g.dimension ? g.dimension + (detail ? "：" : "") : "") + detail);
+        });
+        gapText = gapText.filter(Boolean);
+        if (gapText.length) text += " · 主要缺口 " + gapText.join("；");
+        if (gaps.length > 2) text += "（另有 " + (gaps.length - 2) + " 条）";
+      }
+      return text;
+    }
+
     // B3 / B4：当前生效预算 + 每叶成本除数（含除数来源）。旧 run 没有这两个字段时返回空串。
     function budgetText(run) {
       var b = run && run.budget;
@@ -1110,6 +1154,11 @@ window.__ModuleLoader__.load({
       var metricsLine = metricStr
         ? h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 12, wordBreak: "break-word" } }, metricStr)
         : null;
+      // P6：计划质量总分 + 主要缺口（与 state.planQuality 同源）；旧 run 不渲染。
+      var planQualityStr = planQualityText(run);
+      var planQualityLine = planQualityStr
+        ? h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 12, wordBreak: "break-word" } }, planQualityStr)
+        : null;
       // B3 / B4：当前生效预算 + 成本除数来源（与工具输出同源：run.budget / run.costModel）。
       var budgetStr = budgetText(run);
       var budgetLine = budgetStr
@@ -1212,6 +1261,7 @@ window.__ModuleLoader__.load({
           meta,
           usageLine,
           metricsLine,
+          planQualityLine,
           budgetLine,
           replanLine,
           currentLine,
@@ -1770,6 +1820,8 @@ window.__ModuleLoader__.load({
               var cur = selRunId === r.runId;
               var ls = leafStatsOf(r);
               var mt = metricsText(r);
+              // P6：计划质量总分 + 主要缺口（与详情、state.planQuality 同源）。
+              var pq = planQualityText(r);
               return h("div", { key: r.runId, className: "card" + (cur ? " accent" : ""), role: "button", tabIndex: 0, "aria-label": "打开任务 " + r.task, style: { marginTop: 8, cursor: "pointer" }, onClick: function () { selectRun(r.runId); }, onKeyDown: keyActivate(function () { selectRun(r.runId); }) },
                 h("div", { className: "h", style: { marginBottom: 6 } },
                   h("span", { className: "dot", style: { background: g.dot, flex: "none" } }),
@@ -1784,7 +1836,8 @@ window.__ModuleLoader__.load({
                   h("span", null, "运行时长 " + runDurationText(r)),
                   h("span", { className: ls.fail ? "fail" : "" }, "失败 " + ls.fail),
                   h("span", { style: { color: r.warningCount ? "var(--warn)" : undefined } }, "告警 " + (r.warningCount || 0))),
-                mt ? h("div", { className: "mono faint", style: { marginTop: 2, fontSize: 12, wordBreak: "break-word" } }, mt) : null);
+                mt ? h("div", { className: "mono faint", style: { marginTop: 2, fontSize: 12, wordBreak: "break-word" } }, mt) : null,
+                pq ? h("div", { className: "mono faint", style: { marginTop: 2, fontSize: 12, wordBreak: "break-word" } }, pq) : null);
             }));
         });
         // 删除确认：先显示「确认删除任务？」，确认后才调 delete，避免误删。
