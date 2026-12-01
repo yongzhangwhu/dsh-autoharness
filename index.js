@@ -43,6 +43,34 @@ import { instantiate, listTemplates, TemplateError, TEMPLATE_IDS } from "./lib/t
 export const name = "dsh-autoharness";
 export const inject = ["tools", "webServer", "agents"];
 
+// 工具返回值必须能无损 JSON 化：DSH 会拒绝含 NaN / Infinity / undefined /
+// BigInt / 循环引用的工具输出。这里统一清洗，避免 run 已落盘但调用方拿到
+// “value is not lossless JSON” 的错误。
+export function toLosslessJson(value, seen) {
+  if (value === undefined) return null;
+  if (value === null) return null;
+  var t = typeof value;
+  if (t === "number") return Number.isFinite(value) ? value : null;
+  if (t === "bigint") return String(value);
+  if (t === "string" || t === "boolean") return value;
+  if (t === "function" || t === "symbol") return null;
+  if (t !== "object") return null;
+  var stack = seen || [];
+  if (stack.indexOf(value) >= 0) return "[Circular]";
+  stack.push(value);
+  var out;
+  if (Array.isArray(value)) {
+    out = value.map(function (v) { return toLosslessJson(v, stack); });
+  } else {
+    out = {};
+    Object.keys(value).forEach(function (k) {
+      out[k] = toLosslessJson(value[k], stack);
+    });
+  }
+  stack.pop();
+  return out;
+}
+
 var STORE_KEY = "__dsh_autoharness_store__";
 var RUNS_FILE = path.join(os.homedir(), ".dsh", "autoharness-runs.json");
 
@@ -135,7 +163,6 @@ export function resolveAutoResumeMaxRounds(config, env) {
 // 默认 3 次；0 = 关闭（老行为，用于隔离既有用例）。优先级：
 // config.replan.maxReplans > config.maxReplans > 配置文件 > AH_MAX_REPLANS > 默认。
 export var DEFAULT_MAX_REPLANS = 3;
-
 export function resolveMaxReplans(config, env) {
   var cfg = readConfigFile(env);
   var v = config && config.replan && Number(config.replan.maxReplans);
@@ -1748,6 +1775,13 @@ export function apply(ctx, config) {
       render: renderRunOutput,
     },
     async execute(args, exec) {
+      try {
+        return toLosslessJson(await this.executeImpl(args, exec));
+      } catch (e) {
+        return toLosslessJson({ runId: "", error: String((e && e.message) || e) });
+      }
+    },
+    async executeImpl(args, exec) {
       var s = store();
       var resumeId = typeof args.resume === "string" && args.resume.trim() ? args.resume.trim() : null;
       // P3：新 run 先把 template / vars 纯展开成 task / type / acceptance / cwd，再进入原有执行流程；

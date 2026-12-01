@@ -105,6 +105,17 @@ const listV2 = JSON.parse((await call("/autoharness/api/v2/runs", "/autoharness/
 check("v2 runs 与 v1 数据一致", JSON.stringify(listV2.runs) === JSON.stringify(list.runs));
 check("注册了 autoharness_run 工具", tools.some((t) => t.name === "autoharness_run"));
 
+// ---------- 工具输出必须可无损 JSON 化 ----------
+check(
+  "lossless: NaN/Infinity/undefined 被清洗",
+  JSON.stringify(mod.toLosslessJson({ a: NaN, b: Infinity, c: undefined, d: [1, NaN] })) === '{"a":null,"b":null,"c":null,"d":[1,null]}',
+  JSON.stringify(mod.toLosslessJson({ a: NaN, b: Infinity, c: undefined, d: [1, NaN] })),
+);
+check(
+  "lossless: 循环引用不崩",
+  (function () { var o = {}; o.self = o; return mod.toLosslessJson(o).self === "[Circular]"; })(),
+);
+
 // ---------- 模板目录 / 实例化 ----------
 const TEMPLATE_IDS = ["code-feature", "code-test", "docs", "data-report", "research-brief", "design-review"];
 check("注册了 templates 路由", routes.has("/autoharness/api/templates"));
