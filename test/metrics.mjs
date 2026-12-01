@@ -133,7 +133,7 @@ const ctx = {
   on() {},
 };
 // 关闭 K5 自动续跑：本用例只观察一轮执行内的重试，避免 fail 叶子被续跑放大期望值。
-mod.apply(ctx, { autoResume: { maxRounds: 0 } });
+mod.apply(ctx, { autoResume: { maxRounds: 0 }, replan: { maxReplans: 0 } });
 check("注册了 autoharness_run 工具", !!tool);
 
 const fakeAgent = { id: "fake-agent-p8", session: { header: {} } };

@@ -12,16 +12,25 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   DEFAULT_VERIFY,
+  PLAN_PARSE_MAX_ATTEMPTS,
+  applyReplanChanges,
   normalizeNode,
   panelPhasesFromTree,
+  parseReplanResult,
   planTree,
   refreshTree,
   flattenLeaves,
   buildChildren,
   findNodeById,
+  findParentById,
   graftChildren,
   isPlaceholderText,
   parseNodePlanResult,
+  recomputeStatuses,
+  remainingLeaves,
+  repairReplanJsonPrompt,
+  minimalReplanPrompt,
+  resolvePlannerOutputWithRetry,
   rollup,
   previewIds,
   budgetPendingSummary,
@@ -120,6 +129,45 @@ export function resolveAutoResumeMaxRounds(config, env) {
   if (!Number.isInteger(v) || v < 0) v = Number(env && env.AH_AUTO_RESUME_ROUNDS);
   if (!Number.isInteger(v) || v < 0) v = 2;
   return Math.max(0, Math.min(v, 10));
+}
+
+// 执行中迭代重规划（P1-B）：每个叶子结束后做 replan checkpoint，评估剩余计划是否仍成立。
+// 默认 3 次；0 = 关闭（老行为，用于隔离既有用例）。优先级：
+// config.replan.maxReplans > config.maxReplans > 配置文件 > AH_MAX_REPLANS > 默认。
+export var DEFAULT_MAX_REPLANS = 3;
+
+export function resolveMaxReplans(config, env) {
+  var cfg = readConfigFile(env);
+  var v = config && config.replan && Number(config.replan.maxReplans);
+  if (!Number.isInteger(v) || v < 0) v = config && Number(config.maxReplans);
+  if (!Number.isInteger(v) || v < 0) v = cfg.replan && Number(cfg.replan.maxReplans);
+  if (!Number.isInteger(v) || v < 0) v = Number(cfg.maxReplans);
+  if (!Number.isInteger(v) || v < 0) v = Number(env && env.AH_MAX_REPLANS);
+  if (!Number.isInteger(v) || v < 0) v = DEFAULT_MAX_REPLANS;
+  return Math.max(0, Math.min(v, 10));
+}
+
+/**
+ * 是否还允许再做一次 replan checkpoint。纯函数，宿主与测试共用同一口径：
+ * - maxReplans ≤ 0 → disabled（功能关闭，不改变 run 结果）；
+ * - 已用次数 ≥ maxReplans → limit；
+ * - 单次执行预算 / run 级硬上限用尽 → budget / run-budget。
+ */
+export function canReplan(opts) {
+  var o = opts && typeof opts === "object" ? opts : {};
+  var max = Number(o.maxReplans);
+  var used = Number(o.count) || 0;
+  if (!Number.isFinite(max) || max <= 0) return { ok: false, reason: "disabled" };
+  if (used >= max) return { ok: false, reason: "limit" };
+  var maxCalls = Number(o.maxCalls);
+  if (Number.isFinite(maxCalls) && maxCalls > 0 && Number(o.budget) >= maxCalls) {
+    return { ok: false, reason: "budget" };
+  }
+  var maxRunCalls = Number(o.maxRunCalls);
+  if (Number.isFinite(maxRunCalls) && maxRunCalls > 0 && Number(o.runCalls) >= maxRunCalls) {
+    return { ok: false, reason: "run-budget" };
+  }
+  return { ok: true, reason: null };
 }
 
 // 执行租约（H1）：短 TTL + 心跳续租，进程崩溃后最多一个 TTL 就能被接管。
@@ -875,12 +923,6 @@ export function contractGapLeaves(root) {
   });
 }
 
-function placeholderLeaves(root) {
-  return flattenLeaves(root).filter(function (leaf) {
-    return isPlaceholderText(leaf.goal) || isPlaceholderText(leaf.verify);
-  });
-}
-
 // 租约 window = expiresAt - acquiredAt。字段缺失 / 非数字时返回 Infinity，
 // 这样 leaseIsLegacy 会把无法判断的租约当成旧租约（宁可清掉重新拿，也不误信）。
 export function leaseWindowMs(lease) {
@@ -1063,6 +1105,33 @@ export function renderRunOutput(_args, value) {
     );
   }
   if (v.warningCount) lines.push("告警：" + v.warningCount + " 条（详见 state.warnings）");
+  // P1-B：重规划计数 + 最近原因（与面板 / state.revisions 同源）。
+  var revisionCount = Array.isArray(v.revisions)
+    ? v.revisions.length
+    : Number(v.revisionCount) || 0;
+  if (revisionCount || v.replans) {
+    var replanLine = "重规划：已重规划 " + revisionCount + " 次";
+    if (v.replans && v.replans.checks != null) replanLine += "（检查 " + v.replans.checks + " 次）";
+    if (v.replans && v.replans.maxReplans != null) replanLine += " · 上限 " + v.replans.maxReplans;
+    var lastReason =
+      (Array.isArray(v.revisions) && v.revisions.length
+        ? v.revisions[v.revisions.length - 1].reason
+        : "") ||
+      (v.replans && v.replans.lastReason) ||
+      "";
+    if (lastReason) replanLine += " · 最近原因：" + lastReason;
+    if (v.replanExhausted) replanLine += " · 重规划超限（本轮最多 partial）";
+    lines.push(replanLine);
+  }
+  if (v.planningFailed) {
+    lines.push(
+      "规划终止：" +
+        (v.planningFailed.reason || "parse-error") +
+        "（连续 " +
+        (v.planningFailed.attempts || PLAN_PARSE_MAX_ATTEMPTS) +
+        " 次不可解析，未执行任何叶子）"
+    );
+  }
   if ((v.phases || []).length) {
     lines.push("阶段：");
     v.phases.forEach(function (p) {
@@ -1142,6 +1211,8 @@ export function apply(ctx, config) {
   // run 级成本硬上限（跨 resume 累计）、自动续跑轮数与执行租约 TTL。
   var maxRunCalls = resolveMaxRunCalls(config, process.env);
   var autoResumeMaxRounds = resolveAutoResumeMaxRounds(config, process.env);
+  // P1-B：执行中迭代重规划次数上限（每个叶子结束后做 replan checkpoint）。
+  var maxReplans = resolveMaxReplans(config, process.env);
   var leaseTtlMs = resolveLeaseTtlMs(config, process.env);
   // B3：单次执行预算（calls / depth / 规划预算 / 叶子上限）全部可配置并钳制；
   // 工具、/state、列表路由与面板都从这里取「当前生效值」。
@@ -1263,6 +1334,17 @@ export function apply(ctx, config) {
             costModel: x.costModel || null,
             finalLeafCap: x.finalLeafCap != null ? x.finalLeafCap : null,
             dynamicLeafCap: x.dynamicLeafCap != null ? x.dynamicLeafCap : null,
+            // P1-B：重规划计数与最近原因（列表页显示「已重规划 N 次」）。
+            replanCount: (x.revisions || []).length,
+            replanChecks: x.replans ? Number(x.replans.checks) || 0 : 0,
+            replanMax: x.replans && x.replans.maxReplans != null ? x.replans.maxReplans : maxReplans,
+            lastReplanReason:
+              (x.revisions && x.revisions.length
+                ? x.revisions[x.revisions.length - 1].reason
+                : "") ||
+              (x.replans && x.replans.lastReason) ||
+              null,
+            planningFailed: x.planningFailed || null,
           };
         });
       json(res, 200, { runs: list });
@@ -1653,6 +1735,10 @@ export function apply(ctx, config) {
           acceptancePassed: { type: "boolean" },
           error: { type: "string" },
           stack: { type: "string" },
+          replans: { type: "object" },
+          revisions: { type: "array", items: { type: "object" } },
+          revisionCount: { type: "number" },
+          replanExhausted: { type: "boolean" },
         },
         required: ["runId"],
       },
@@ -1726,12 +1812,34 @@ export function apply(ctx, config) {
           maxRounds: autoResumeMaxRounds,
           totalRounds: (state.autoResume && Number(state.autoResume.totalRounds)) || 0,
         };
+        // P1-B：重规划账本跨 resume 保留（revisions 只追加、不清空），但本段 checkpoint
+        // 次数重置 —— resume 是新一轮预算，死循环风险由 maxReplans / maxRunCalls 双重约束。
+        var prevReplans = state.replans && typeof state.replans === "object" ? state.replans : {};
+        state.replans = {
+          count: 0,
+          checks: 0,
+          idleKeeps: 0,
+          maxReplans: maxReplans,
+          total: Number(prevReplans.total) || 0,
+          lastReason: prevReplans.lastReason || "",
+          lastAction: prevReplans.lastAction || "",
+          at: prevReplans.at || null,
+        };
+        state.revisions = Array.isArray(state.revisions) ? state.revisions : [];
+        state.replanAddedIds = Array.isArray(state.replanAddedIds) ? state.replanAddedIds : [];
+        state.leafDigest =
+          state.leafDigest && typeof state.leafDigest === "object" ? state.leafDigest : {};
+        state.adaptSplits = Number(state.adaptSplits) || 0;
+        state.replanExhausted = false;
         // 上次在 planning 中途中断（planTree 还没返回）：半棵树不完整，
         // 丢掉半成品重新规划，避免把未拆完的分支误当叶子执行。
+        // P1-A：planner 输出连续不可解析导致的「规划终止」也在这里清掉，resume 重新规划。
         if (state.tree && state.planningComplete === false) {
           state.tree = null;
           state.phases = [];
           state.plan = [];
+          state.contractGap = null;
+          state.planningFailed = null;
         }
       } else {
         state = {
@@ -1758,6 +1866,23 @@ export function apply(ctx, config) {
             maxRunCalls: maxRunCalls,
           },
           autoResume: { rounds: 0, maxRounds: autoResumeMaxRounds, totalRounds: 0 },
+          // P1-B：重规划账本（revisions 只追加；replans 是计数/上限/最近原因）。
+          replans: {
+            count: 0,
+            checks: 0,
+            idleKeeps: 0,
+            maxReplans: maxReplans,
+            total: 0,
+            lastReason: "",
+            lastAction: "",
+            at: null,
+          },
+          revisions: [],
+          replanAddedIds: [],
+          leafDigest: {},
+          adaptSplits: 0,
+          replanExhausted: false,
+          planningFailed: null,
           // B3 / B4：生效预算与成本模型随 run 落库，面板据此显示当前值与除数来源。
           budget: {
             maxCalls: budgetLimits.maxCalls,
@@ -1886,16 +2011,655 @@ export function apply(ctx, config) {
         throw pe;
       }
 
-      try {
-        var verifyGuide = {
-          code: "跑命令/测试（node、pytest、npm test 等），断言真实通过；不要凭感觉写『通过』。",
-          doc: "检查文档结构（章节齐全）、是否覆盖任务要求、有无占位符。",
-          research: "关键论断有可查来源；抽查 1-2 个来源即可，不要穷举。",
-          data: "校验格式、字段、数值范围、缺失值。",
-          design: "对照要求检查布局、层级、交互元素。",
-          manual: "明确列出需要人工确认的要点。",
-        };
+      // 类型适配提示：planner prompt 与 verifier prompt 共用。
+      var verifyGuide = {
+        code: "跑命令/测试（node、pytest、npm test 等），断言真实通过；不要凭感觉写『通过』。",
+        doc: "检查文档结构（章节齐全）、是否覆盖任务要求、有无占位符。",
+        research: "关键论断有可查来源；抽查 1-2 个来源即可，不要穷举。",
+        data: "校验格式、字段、数值范围、缺失值。",
+        design: "对照要求检查布局、层级、交互元素。",
+        manual: "明确列出需要人工确认的要点。",
+      };
 
+      // planner prompt：整体任务 + 整体验收原文 + 当前节点 + 已完成产物摘要。
+      // 提成外层变量，惰性展开（replan 新增节点 / ADaPT 再拆）在 resume 场景也能复用。
+      var plannerPrompt = function (node, depth, info) {
+        var summary = buildArtifactSummary(6);
+        return [
+          "你是 AutoHarness 的递归 planner。判断当前节点是否已经小到可以一次执行 + 验收；能拆就拆，直到每个叶子都能独立执行并验证。",
+          "",
+          "【整体任务】" + truncate(state.task, 1500),
+          "【类型】" + state.type,
+          // 整体验收必须原样交给 planner，不能静默截断/改写；否则 plan gate 与最终验收
+          // 看的不是同一份契约。
+          "【整体验收（原文，不得截断或改写）】" + (state.acceptance || "（未给出，按需求合理推断）"),
+          "【类型适配】" + (verifyGuide[state.type] || verifyGuide.code),
+          "",
+          "【当前节点 " + node.id + "】" + node.title,
+          "【目标】" + node.goal,
+          "【节点验收】" + (node.verify || "（未给出）"),
+          "【当前深度】" + depth + " / " + info.maxDepth + "；规划调用 " + info.planCalls + " / " + info.planBudget,
+          "【叶子估算上限】规划期粗上限 " + info.maxLeaves + "。到规划期粗上限停止拆；是否本轮执行由宿主在规划结束后按剩余预算重算（最终上限内的叶子本轮执行，超出的 pending、resume 再跑）。",
+          // 惰性规划：执行中再规划（replan / 再拆 / 惰性展开）时把已完成产物带进上下文，
+          // 让 planner 基于真实产物判断剩余计划，而不是只看最初的需求。
+          "【已完成产物摘要（可能为空）】" + (summary || "（暂无已完成叶子）"),
+          "",
+          "【拆解规则】",
+          "1. 只输出一个 JSON 对象；不要解释、不要 Markdown 代码围栏。",
+          "2. 二选一：",
+          '   - 已经可以直接执行并验证：{"leaf": true, "goal": "一句话目标", "verify": "可执行的验收方式"}',
+          '   - 还需要拆：{"leaf": false, "children": [{"title": "子项标题", "goal": "子项目标", "verify": "子项验收", "leaf": true}, ...]}',
+          "3. 子项 leaf:true 表示它已是可执行叶子，不会再拆；leaf:false 表示还需要继续拆。",
+          "4. 每个 verify 必须可执行/可核对（命令、断言、文件检查点、证据清单），禁止『完成 XX』『做好 XX』。",
+          "5. 按依赖顺序排列；数量按实际需要，不要为凑数硬拆，也不要该拆不拆。",
+          "6. 子项合起来要覆盖当前节点的目标，不要重复父节点目标。",
+          "7. 叶子合起来必须覆盖【整体验收】的每一项；不能只做其中一部分就宣布整体完成。",
+          "8. 不允许用省略号或模板占位符（如 goal/verify 写 \"...\"）作为叶子目标或验收。",
+        ].join("\n");
+      };
+
+      // ===================== P1-B：迭代重规划 / ADaPT 再拆解 =====================
+      // 每个叶子结束后做 replan checkpoint：带原 acceptance + 已完成产物摘要（路径 / 结论）+
+      // 失败原因，让 planner 判断剩余计划是否仍成立；必要时增 / 删 / 改 / 重排剩余节点。
+      // 已完成（done）节点永不改动；replan 调用计入 usage，受 maxReplans / maxRunCalls 约束。
+
+      function artifactDigest(leafId) {
+        var dig = state.leafDigest && state.leafDigest[leafId];
+        return dig && typeof dig === "object" ? dig : null;
+      }
+
+      // 已完成产物摘要：叶子 id / goal / executor 结论（含路径）/ verifier 判定 + 失败原因。
+      function buildArtifactSummary(limit) {
+        if (!state.tree) return "";
+        var leaves = flattenLeaves(state.tree);
+        var lines = [];
+        leaves
+          .filter(function (leaf) { return leaf.status === "done"; })
+          .slice(-8)
+          .forEach(function (leaf) {
+            var dig = artifactDigest(leaf.id);
+            var parts = ["- " + leaf.id + " [done] goal=" + truncate(leaf.goal, 120)];
+            if (dig && dig.executor) parts.push("产物/结论：" + truncate(dig.executor, 200));
+            if (dig && dig.verifier) parts.push("验证：" + truncate(dig.verifier, 100));
+            lines.push(parts.join(" | "));
+          });
+        leaves
+          .filter(function (leaf) { return leaf.status === "fail"; })
+          .slice(-4)
+          .forEach(function (leaf) {
+            var dig = artifactDigest(leaf.id);
+            var reason = (dig && (dig.verifier || dig.reflector)) || "连续 3 次验证未通过";
+            lines.push(
+              "- " + leaf.id + " [fail] goal=" + truncate(leaf.goal, 120) + " | 失败原因：" + truncate(reason, 200)
+            );
+          });
+        var cap = typeof limit === "number" && limit > 0 ? limit : 12;
+        return lines.slice(-cap).join("\n");
+      }
+
+      // revisions 只追加；panel 显示「已重规划 N 次」与最近原因都用它。
+      function pushRevision(rev) {
+        state.revisions = Array.isArray(state.revisions) ? state.revisions : [];
+        var entry = {
+          index: state.revisions.length + 1,
+          at: Date.now(),
+          triggerLeaf: rev.triggerLeaf || null,
+          trigger: rev.trigger || "leaf-end",
+          action: rev.action || "update",
+          reason: truncate(rev.reason || "", 400),
+          changes: Array.isArray(rev.changes) ? rev.changes : [],
+        };
+        state.revisions.push(entry);
+        if (state.replans) {
+          state.replans.lastReason = entry.reason;
+          state.replans.lastAction = entry.action;
+          state.replans.at = entry.at;
+          state.replans.total = (Number(state.replans.total) || 0) + 1;
+        }
+        return entry;
+      }
+
+      var NEW_REQUIREMENT_RE =
+        /新需求|new\s*requirement|需要新增|额外需求|还要(?:实现|补)|另外(?:还)?需要|发现(?:了)?遗漏/i;
+
+      function detectReplanKind(leaf) {
+        var dig = artifactDigest(leaf && leaf.id);
+        if (dig && dig.newRequirement) return "new-requirement";
+        return "leaf-end";
+      }
+
+      function replanPromptFor(triggerLeaf, kind, remaining) {
+        var triggerText =
+          kind === "leaf-failed"
+            ? "叶子 " + triggerLeaf.id + " 执行 / 验证失败（原计划可能过大或不再成立）"
+            : kind === "new-requirement"
+              ? "执行中发现新需求（剩余计划需要补节点）"
+              : "叶子 " + triggerLeaf.id + " 结束（例行检查）";
+        var remainingText = remaining
+          .slice(0, 24)
+          .map(function (leaf) {
+            return (
+              "- " + leaf.id + " [" + leaf.status + "] goal=" + truncate(leaf.goal, 160) + " | verify=" + truncate(leaf.verify, 160)
+            );
+          })
+          .join("\n");
+        return [
+          "你是 AutoHarness 的计划修订器（replan checkpoint）。一个叶子刚结束，请判断剩余计划是否仍然成立；不成立就修订。",
+          "",
+          "【整体任务】" + truncate(state.task, 1200),
+          "【类型】" + state.type,
+          "【整体验收（原文，不得截断或改写）】" + (state.acceptance || "（未给出，按需求合理推断）"),
+          "【触发】" + triggerText,
+          "",
+          "【已完成产物摘要（路径 / 结论 / 失败原因）】",
+          buildArtifactSummary(10) || "（暂无已完成叶子）",
+          "",
+          "【剩余计划（只能增 / 删 / 改 / 重排这些节点）】",
+          remainingText || "（没有剩余节点）",
+          "",
+          "【输出契约】只输出一个 JSON 对象，不要解释、不要 Markdown 代码围栏：",
+          '- 计划仍成立：{"action":"keep","reason":"一句话理由"}',
+          '- 需要修订：{"action":"update","reason":"一句话理由","changes":[...]}',
+          "",
+          "changes 里每项是一个操作：",
+          '  {"op":"add","after":"P3","title":"...","goal":"...","verify":"...","leaf":true}',
+          '  {"op":"replace","id":"P4","goal":"...","verify":"..."}',
+          '  {"op":"remove","id":"P5"}',
+          '  {"op":"move","id":"P6","after":"P2"}',
+          "",
+          "规则：",
+          "1. 已完成（done）节点不得修改；只能动剩余节点。",
+          "2. goal 要具体；verify 必须可执行 / 可核对（命令、断言、文件路径、检查点）。",
+          "3. 不允许省略号或占位符，不要重复已完成叶子的目标。",
+          "4. 只有确有必要才改（新增需求、原叶子过大 / 不可执行、验收缺失、顺序错误）；否则 action=keep。",
+        ].join("\n");
+      }
+
+      // replan 输出解析失败时先按「修复 JSON」重试一次，仍失败保持原计划（不静默当 keep）。
+      async function parseReplanText(text, node) {
+        return resolvePlannerOutputWithRetry({
+          text: text,
+          node: node,
+          task: state.task,
+          spawn: async function (role, prompt) {
+            var r = await spawn(role, prompt);
+            return extractText(r && r.output);
+          },
+          retries: 1,
+          parse: parseReplanResult,
+          // 修复提示要用 replan 自己的 keep / update + changes 契约，不能给 leaf/children 契约。
+          retryPromptFor: function (strategy, last) {
+            return strategy === "repair-json"
+              ? repairReplanJsonPrompt(last.raw, node)
+              : minimalReplanPrompt();
+          },
+          onRetry: function (ev) {
+            state.steps.push({
+              agent: "planner",
+              label: "重规划输出修复重试",
+              status: "done",
+              detail: "strategy=" + ev.strategy + "（attempt " + ev.attempt + "）",
+            });
+          },
+        });
+      }
+
+      async function replanCheckpoint(triggerLeaf, kind) {
+        if (!state.tree) return { action: "skip", reason: "no-tree" };
+        // 兜底：旧内存 run / 热重载前创建的 run 可能没有重规划账本。
+        if (!state.replans || typeof state.replans !== "object") {
+          state.replans = {
+            count: 0,
+            checks: 0,
+            idleKeeps: 0,
+            maxReplans: maxReplans,
+            total: 0,
+            lastReason: "",
+            lastAction: "",
+            at: null,
+          };
+        }
+        if (!Array.isArray(state.revisions)) state.revisions = [];
+        if (!Array.isArray(state.replanAddedIds)) state.replanAddedIds = [];
+        var remaining = remainingLeaves(state.tree);
+        var needed = kind !== "leaf-end";
+        // 触发类型单独存成 triggerKind：warning 的 kind 是告警类别，不能被触发类型覆盖。
+        var triggerKind = kind;
+        // 例行检查需要「还有剩余节点」才有意义；失败 / 新需求触发的检查即使没有剩余节点
+        // 也要跑（可能需要在已完成叶子之后补节点）。
+        if (!remaining.length && !needed) return { action: "skip", reason: "no-remaining" };
+        var gate = canReplan({
+          count: state.replans ? state.replans.count : 0,
+          maxReplans: state.replans ? state.replans.maxReplans : maxReplans,
+          budget: budget,
+          maxCalls: budgetLimits.maxCalls,
+          runCalls: state.usage.calls,
+          maxRunCalls: maxRunCalls,
+        });
+        if (!gate.ok) {
+          if (gate.reason === "disabled") return { action: "disabled" };
+          if (needed && !state.replanExhausted) {
+            state.replanExhausted = true;
+            addWarning(
+              state,
+              gate.reason === "limit" ? "replan-limit" : "replan-budget",
+              gate.reason === "limit"
+                ? "重规划次数达到上限 maxReplans=" +
+                    (state.replans ? state.replans.maxReplans : maxReplans) +
+                    "，剩余计划不再修订；本轮最多 partial"
+                : "重规划因调用预算耗尽被跳过，剩余计划不再修订；本轮最多 partial",
+              { triggerLeaf: triggerLeaf.id, triggerKind: triggerKind, replans: state.replans ? state.replans.count : 0 }
+            );
+            state.steps.push({
+              agent: "planner",
+              label: "重规划超限",
+              status: "fail",
+              detail:
+                "重规划次数 / 预算已达上限（trigger=" +
+                triggerLeaf.id +
+                "，" +
+                gate.reason +
+                "）：剩余计划不再修订，run 最多 partial",
+            });
+            saveRuns();
+          }
+          return { action: "blocked", reason: gate.reason };
+        }
+        // 例行检查连续 keep 两次后不再花调用（失败 / 新需求触发的检查照常进行）。
+        if (!needed && (Number(state.replans.idleKeeps) || 0) >= 2) {
+          return { action: "skip", reason: "idle" };
+        }
+        state.replans.count = (Number(state.replans.count) || 0) + 1;
+        state.replans.checks = (Number(state.replans.checks) || 0) + 1;
+        var prompt = replanPromptFor(triggerLeaf, kind, remaining);
+        var text = "";
+        try {
+          var res = await spawn("planner", prompt);
+          text = extractText(res && res.output);
+        } catch (e) {
+          if (isBudgetError(e)) {
+            state.replanExhausted = true;
+            addWarning(
+              state,
+              "replan-budget",
+              "重规划调用时预算耗尽（" + errText(e) + "）：剩余计划不再修订，本轮最多 partial",
+              { triggerLeaf: triggerLeaf.id }
+            );
+            state.steps.push({
+              agent: "planner",
+              label: "重规划预算耗尽",
+              status: "fail",
+              detail: truncate(errText(e), 140),
+            });
+            saveRuns();
+            throw e;
+          }
+          addWarning(state, "replan-error", "重规划调用失败（保持原计划）：" + errText(e), {
+            triggerLeaf: triggerLeaf.id,
+            triggerKind: triggerKind,
+          });
+          state.steps.push({
+            agent: "planner",
+            label: "重规划失败 " + triggerLeaf.id,
+            status: "fail",
+            detail: truncate(errText(e), 140),
+          });
+          saveRuns();
+          return { action: "error", reason: "spawn-error" };
+        }
+        var resolved = await parseReplanText(text, triggerLeaf);
+        if (!resolved.ok) {
+          addWarning(
+            state,
+            "replan-parse-error",
+            "重规划输出无法解析（reason: parse-error / " +
+              (resolved.detail || "unknown") +
+              "），保持原计划继续执行",
+            { triggerLeaf: triggerLeaf.id, triggerKind: triggerKind, detail: resolved.detail || "" }
+          );
+          state.steps.push({
+            agent: "planner",
+            label: "重规划解析失败 " + triggerLeaf.id,
+            status: "fail",
+            detail: "planner 输出无法解析（reason: parse-error），保持原计划",
+          });
+          saveRuns();
+          return { action: "error", reason: "parse-error" };
+        }
+        var parsed = resolved.parsed;
+        if (parsed.action === "keep") {
+          state.replans.idleKeeps = (Number(state.replans.idleKeeps) || 0) + 1;
+          // keep 不产生 revision，但「最近原因」也要能看到（面板显示最近一次判断理由）。
+          if (parsed.reason) {
+            state.replans.lastReason = truncate(parsed.reason, 400);
+            state.replans.lastAction = "keep";
+            state.replans.at = Date.now();
+          }
+          state.steps.push({
+            agent: "planner",
+            label: "重规划检查 " + triggerLeaf.id,
+            status: "done",
+            detail: "剩余计划仍成立" + (parsed.reason ? "：" + truncate(parsed.reason, 120) : ""),
+          });
+          saveRuns();
+          return { action: "keep" };
+        }
+        var parentNode = findParentById(state.tree, triggerLeaf.id);
+        var applied = applyReplanChanges(state.tree, parsed.changes, {
+          defaultParentId: parentNode ? parentNode.id : "root",
+        });
+        state.replans.idleKeeps = 0;
+        if (!applied.applied.length) {
+          state.steps.push({
+            agent: "planner",
+            label: "重规划未采纳 " + triggerLeaf.id,
+            status: "done",
+            detail:
+              "changes 全部不可用（" +
+              (applied.skipped[0] ? applied.skipped[0].op + ":" + applied.skipped[0].reason : "empty") +
+              "）",
+          });
+          saveRuns();
+          return { action: "noop" };
+        }
+        // 新增的 leaf:false 节点按惰性规划展开（先规划下一层，再执行）。
+        for (var ai = 0; ai < applied.added.length; ai++) {
+          var added = applied.added[ai];
+          state.replanAddedIds.push(added.id);
+          if (!added.leaf) await expandLazyNode(added);
+        }
+        recomputeStatuses(state.tree);
+        pushRevision({
+          triggerLeaf: triggerLeaf.id,
+          trigger: kind,
+          action: "update",
+          reason: parsed.reason || "根据 " + triggerLeaf.id + " 的执行结果修订剩余计划",
+          changes: applied.applied,
+        });
+        state.steps.push({
+          agent: "planner",
+          label: "重规划 " + triggerLeaf.id,
+          status: "done",
+          detail:
+            "修订剩余计划：" +
+            applied.applied
+              .map(function (x) {
+                return x.op + " " + (x.id || (x.after ? "after:" + x.after : ""));
+              })
+              .join("、") +
+            (applied.skipped.length ? "（跳过 " + applied.skipped.length + " 项）" : ""),
+        });
+        syncPlanState(state);
+        saveRuns();
+        return { action: "update", applied: applied };
+      }
+
+      // 惰性展开：只展开一层（planTree 递归下钻到叶子），planner 输入里有产物摘要。
+      async function expandLazyNode(node) {
+        if (!node || node.leaf || !state.tree) return node;
+        if (budget >= budgetLimits.maxCalls || state.usage.calls >= maxRunCalls) {
+          node.leaf = true;
+          if (!node.verify) node.verify = DEFAULT_VERIFY;
+          return node;
+        }
+        var depthOfNode = String(node.id || "P1").split(".").length;
+        try {
+          var sub = await planTree({
+            task: node.goal,
+            type: state.type,
+            acceptance: node.verify || state.acceptance,
+            maxDepth: Math.max(1, budgetLimits.maxDepth - depthOfNode),
+            planBudget: Math.max(1, Math.min(4, budgetLimits.planBudget)),
+            maxLeaves: Math.max(1, Math.min(8, budgetLimits.maxLeaves)),
+            spawn: async function (role, prompt) {
+              var r = await spawn(role, prompt);
+              return extractText(r && r.output);
+            },
+            promptFor: plannerPrompt,
+            onStep: function (ev) {
+              subPlannerEvent(ev, "lazy-expand");
+            },
+          });
+          if (sub && sub.planningFailed) {
+            // 解析失败：不执行占位节点，标契约不足等 resume / 重规划处理。
+            node.leaf = true;
+            node.degraded = "parse-error";
+            node.contractGap = true;
+            if (!node.verify) node.verify = DEFAULT_VERIFY;
+            return node;
+          }
+          if (sub && Array.isArray(sub.children) && sub.children.length) {
+            graftChildren(node, sub.children);
+          } else {
+            node.leaf = true;
+            if (!node.verify) node.verify = DEFAULT_VERIFY;
+          }
+        } catch (e) {
+          node.leaf = true;
+          if (!node.verify) node.verify = DEFAULT_VERIFY;
+          if (isBudgetError(e)) {
+            addWarning(state, "lazy-plan-budget", "惰性展开 " + node.id + " 时预算耗尽：按叶子保留，resume 再继续", {
+              nodeId: node.id,
+            });
+          } else {
+            addWarning(state, "lazy-plan-error", "惰性展开 " + node.id + " 失败（按叶子保留）：" + errText(e), {
+              nodeId: node.id,
+            });
+            state.steps.push({
+              agent: "planner",
+              label: "惰性展开失败 " + node.id,
+              status: "fail",
+              detail: truncate(errText(e), 140),
+            });
+          }
+        }
+        return node;
+      }
+
+      // 子规划（重拆 / 惰性展开 / 再拆）的事件：只记录，不回写 state.tree。
+      function subPlannerEvent(ev, phase) {
+        if (!ev || !ev.event) return;
+        if (ev.event === "parse-retry") {
+          state.steps.push({
+            agent: "planner",
+            label: "解析修复重试 " + ev.node.id,
+            status: "done",
+            detail: "strategy=" + ev.strategy + "（attempt " + ev.attempt + "）",
+          });
+        } else if (ev.event === "parse-repaired") {
+          state.steps.push({
+            agent: "planner",
+            label: "解析修复成功 " + ev.node.id,
+            status: "done",
+            detail: "strategy=" + ev.strategy + "（第 " + ev.attempts + " 次输出可解析）",
+          });
+        } else if (ev.event === "parse-error") {
+          addWarning(
+            state,
+            "parse-error",
+            "planner 输出无法解析（reason: parse-error / " +
+              (ev.detail || "unknown") +
+              "），节点 " +
+              ev.node.id +
+              " 降级；本轮最多 partial",
+            { nodeId: ev.node.id, reason: "parse-error", detail: ev.detail || "", phase: phase || "" }
+          );
+          state.steps.push({
+            agent: "planner",
+            label: "解析失败 " + ev.node.id,
+            status: "fail",
+            detail: "reason: parse-error / " + (ev.detail || ""),
+          });
+        } else if (ev.event === "weak-contract") {
+          addWarning(
+            state,
+            "depth-leaf-weak",
+            "深度到限叶子 " + ev.node.id + " 的 goal/verify 缺少可执行/可核对迹象（weakContract）",
+            { nodeId: ev.node.id, reason: "depth-leaf-weak", phase: phase || "" }
+          );
+        } else if (ev.event === "leafcap") {
+          addWarning(
+            state,
+            "leaf-cap",
+            "叶子数 " + ev.leafCount + " 超过上限 " + ev.maxLeaves + "，多出的保留 pending",
+            { nodeId: ev.node.id, leafCount: ev.leafCount, maxLeaves: ev.maxLeaves, phase: phase || "" }
+          );
+        }
+      }
+
+      // 失败叶子 3 次后的 ADaPT：当成子项目再拆一次，子节点执行成功则整节点 done。
+      async function adaptSplitLeaf(leaf) {
+        if (!state.replans || Number(state.replans.maxReplans) <= 0) return false;
+        if (!leaf || leaf.adapted) return false;
+        var depth = String(leaf.id || "P1").split(".").length;
+        if (depth >= budgetLimits.maxDepth) return false;
+        var adaptCap = Math.max(1, Math.min(3, Number(state.replans.maxReplans) || 1));
+        if ((Number(state.adaptSplits) || 0) >= adaptCap) return false;
+        if (budget >= budgetLimits.maxCalls || state.usage.calls >= maxRunCalls) return false;
+        var dig = artifactDigest(leaf.id) || {};
+        var prompt = [
+          "你是 AutoHarness 的 planner。叶子 " +
+            leaf.id +
+            " 连续 3 次执行 / 验证未通过，请把它当成一个「子项目」重新拆解（ADaPT）：拆成可独立执行 + 验证的子叶子。",
+          "",
+          "【整体任务】" + truncate(state.task, 1200),
+          "【整体验收（原文，不得截断或改写）】" + (state.acceptance || "（未给出，按需求合理推断）"),
+          "【失败叶子 " + leaf.id + "】" + leaf.goal,
+          "【它的验收】" + leaf.verify,
+          "【失败原因】" + truncate(dig.verifier || dig.reflector || "连续 3 次验证未通过", 300),
+          "【已完成产物摘要】",
+          buildArtifactSummary(8) || "（暂无）",
+          "",
+          "【输出契约】只输出一个 JSON 对象，不要解释、不要 Markdown 代码围栏：",
+          '{"leaf": false, "children": [{"title": "...", "goal": "...", "verify": "...", "leaf": true}, ...]}',
+          "1. 子项合起来要覆盖这个失败叶子的目标与验收。",
+          "2. 每个 verify 必须可执行 / 可核对；不允许省略号或占位符。",
+          "3. 至少 2 个子项；确实无法再拆时交回 {\"leaf\": true, \"goal\": \"...\", \"verify\": \"...\"}。",
+        ].join("\n");
+        var text = "";
+        try {
+          var res = await spawn("planner", prompt);
+          text = extractText(res && res.output);
+        } catch (e) {
+          if (isBudgetError(e)) {
+            addWarning(state, "adapt-split-budget", "失败叶子 " + leaf.id + " 再拆解时预算耗尽：保持 fail，resume 再试", {
+              nodeId: leaf.id,
+            });
+            return false;
+          }
+          addWarning(state, "adapt-split-error", "失败叶子 " + leaf.id + " 再拆解失败：" + errText(e), {
+            nodeId: leaf.id,
+          });
+          state.steps.push({
+            agent: "planner",
+            label: "再拆解失败 " + leaf.id,
+            status: "fail",
+            detail: truncate(errText(e), 140),
+          });
+          return false;
+        }
+        var resolved;
+        try {
+          resolved = await resolvePlannerOutputWithRetry({
+            text: text,
+            node: leaf,
+            task: state.task,
+            spawn: async function (role, prompt) {
+              var r = await spawn(role, prompt);
+              return extractText(r && r.output);
+            },
+            retries: 2,
+            onRetry: function (ev) {
+              state.steps.push({
+                agent: "planner",
+                label: "再拆解解析重试 " + leaf.id,
+                status: "done",
+                detail: "strategy=" + ev.strategy,
+              });
+            },
+          });
+        } catch (e) {
+          return false;
+        }
+        if (!resolved.ok) {
+          addWarning(
+            state,
+            "adapt-split-parse-error",
+            "失败叶子 " + leaf.id + " 再拆解输出无法解析（reason: parse-error）：保持 fail",
+            { nodeId: leaf.id, reason: "parse-error" }
+          );
+          state.steps.push({
+            agent: "planner",
+            label: "再拆解解析失败 " + leaf.id,
+            status: "fail",
+            detail: "planner 输出无法解析（reason: parse-error）",
+          });
+          return false;
+        }
+        var plan = resolved.parsed && resolved.parsed.plan;
+        if (!plan || plan.leaf !== false || !Array.isArray(plan.children) || plan.children.length < 2) {
+          state.steps.push({
+            agent: "planner",
+            label: "再拆解无子项 " + leaf.id,
+            status: "done",
+            detail: "planner 未给出可拆子项：保持 fail（不能把失败叶子再拆成 1 个）",
+          });
+          return false;
+        }
+        var kids = buildChildren(leaf, plan.children);
+        if (!kids.length) return false;
+        state.adaptSplits = (Number(state.adaptSplits) || 0) + 1;
+        leaf.adapted = true;
+        leaf.leaf = false;
+        leaf.children = kids;
+        leaf.increments = [];
+        leaf.degraded = "";
+        leaf.weakContract = false;
+        leaf.contractGap = false;
+        leaf.status = "pending";
+        for (var ki = 0; ki < kids.length; ki++) {
+          if (kids[ki].leaf) {
+            if (!kids[ki].verify) kids[ki].verify = DEFAULT_VERIFY;
+            continue;
+          }
+          await expandLazyNode(kids[ki]);
+        }
+        pushRevision({
+          triggerLeaf: leaf.id,
+          trigger: "leaf-failed",
+          action: "adapt-split",
+          reason:
+            "叶子连续 3 次未通过：作为子项目重新拆解（ADaPT）为 " + flattenLeaves(leaf).length + " 个子叶子",
+          changes: [
+            {
+              op: "adapt-split",
+              id: leaf.id,
+              children: kids.map(function (k) { return k.id; }),
+            },
+          ],
+        });
+        state.steps.push({
+          agent: "planner",
+          label: "失败叶子再拆解 " + leaf.id,
+          status: "done",
+          detail: "ADaPT：拆成 " + flattenLeaves(leaf).length + " 个可执行子叶子，继续执行",
+        });
+        syncPlanState(state);
+        saveRuns();
+        return true;
+      }
+
+      // 重规划新增的叶子：如果它们挂在已结束的分支下，本轮不会自然执行，用额外轮补跑。
+      function replanAddedPendingLeaves() {
+        var ids = state.replanAddedIds || [];
+        if (!ids.length) return [];
+        var wanted = new Set(ids);
+        return flattenLeaves(state.tree).filter(function (leaf) {
+          return wanted.has(leaf.id) && leaf.status === "pending" && !leaf.overCap && !leaf.contractGap;
+        });
+      }
+
+      try {
         // ===================== 递归拆解（续跑时已有树则跳过） =====================
         if (!state.tree) {
           var legacyPhases = Array.isArray(state.phases) && state.phases.length;
@@ -1921,36 +2685,6 @@ export function apply(ctx, config) {
           } else {
             state.status = "planning";
             state.phase = "planning";
-            var plannerPrompt = function (node, depth, info) {
-              return [
-                "你是 AutoHarness 的递归 planner。判断当前节点是否已经小到可以一次执行 + 验收；能拆就拆，直到每个叶子都能独立执行并验证。",
-                "",
-                "【整体任务】" + truncate(state.task, 1500),
-                "【类型】" + state.type,
-                // 整体验收必须原样交给 planner，不能静默截断/改写；否则 plan gate 与最终验收
-                // 看的不是同一份契约。
-                "【整体验收（原文，不得截断或改写）】" + (state.acceptance || "（未给出，按需求合理推断）"),
-                "【类型适配】" + (verifyGuide[state.type] || verifyGuide.code),
-                "",
-                "【当前节点 " + node.id + "】" + node.title,
-                "【目标】" + node.goal,
-                "【节点验收】" + (node.verify || "（未给出）"),
-                "【当前深度】" + depth + " / " + info.maxDepth + "；规划调用 " + info.planCalls + " / " + info.planBudget,
-                "【叶子估算上限】规划期粗上限 " + info.maxLeaves + "。到规划期粗上限停止拆；是否本轮执行由宿主在规划结束后按剩余预算重算（最终上限内的叶子本轮执行，超出的 pending、resume 再跑）。",
-                "",
-                "【拆解规则】",
-                "1. 只输出一个 JSON 对象；不要解释、不要 Markdown 代码围栏。",
-                "2. 二选一：",
-                '   - 已经可以直接执行并验证：{"leaf": true, "goal": "一句话目标", "verify": "可执行的验收方式"}',
-                '   - 还需要拆：{"leaf": false, "children": [{"title": "子项标题", "goal": "子项目标", "verify": "子项验收", "leaf": true}, ...]}',
-                "3. 子项 leaf:true 表示它已是可执行叶子，不会再拆；leaf:false 表示还需要继续拆。",
-                "4. 每个 verify 必须可执行/可核对（命令、断言、文件检查点、证据清单），禁止『完成 XX』『做好 XX』。",
-                "5. 按依赖顺序排列；数量按实际需要，不要为凑数硬拆，也不要该拆不拆。",
-                "6. 子项合起来要覆盖当前节点的目标，不要重复父节点目标。",
-                "7. 叶子合起来必须覆盖【整体验收】的每一项；不能只做其中一部分就宣布整体完成。",
-                "8. 不允许用省略号或模板占位符（如 goal/verify 写 \"...\"）作为叶子目标或验收。",
-              ].join("\n");
-            };
             // 规划事件 → steps / warnings。B2/B5 的降级与弱契约都在这里可见。
             // 重拆时复用同一处理器，但会过滤掉「split」以外会污染主树的半棵树回写。
             function plannerEvent(ev) {
@@ -2002,24 +2736,56 @@ export function apply(ctx, config) {
                         ? "叶子数达到估算上限 " + budgetLimits.maxLeaves + "，当前节点作为叶子"
                         : "规划预算 " + budgetLimits.planBudget + " 用尽，当前节点作为叶子",
                 });
+              } else if (ev.event === "parse-retry") {
+                // P1-A：解析失败先重试（修复 JSON → 极简提示），每次重试都是一次真实调用。
+                state.steps.push({
+                  agent: "planner",
+                  label: "解析修复重试 " + ev.node.id,
+                  status: "done",
+                  detail:
+                    "planner 输出不可解析（" +
+                    (ev.detail || "parse-error") +
+                    "），按 " +
+                    ev.strategy +
+                    " 重试（第 " +
+                    ev.attempt +
+                    " 次）",
+                });
+              } else if (ev.event === "parse-repaired") {
+                state.steps.push({
+                  agent: "planner",
+                  label: "解析修复成功 " + ev.node.id,
+                  status: "done",
+                  detail: "第 " + ev.attempts + " 次输出可解析（strategy=" + ev.strategy + "），继续拆解",
+                });
               } else if (ev.event === "parse-error") {
-                // B2：解析失败不静默 —— warning + planner step + 叶子上带 degraded 标记，
-                // 面板显示「解析失败降级」，plan gate 视其为契约不足（run 最多 partial）。
+                // P1-A：连续 3 次（初始 + 修复 + 极简）都不可解析 → 终止规划，不再降级执行占位叶子。
                 addWarning(
                   state,
                   "parse-error",
-                  "planner 输出无法解析（reason: parse-error / " +
+                  "planner 连续 " +
+                    (ev.attempts || PLAN_PARSE_MAX_ATTEMPTS) +
+                    " 次输出无法解析（reason: parse-error / " +
                     (ev.detail || "unknown") +
                     "），节点 " +
                     ev.node.id +
-                    " 降级为叶子；本轮最多 partial",
-                  { nodeId: ev.node.id, reason: "parse-error", detail: ev.detail || "" }
+                    " 已终止规划；本轮不执行任何叶子，run 最多 partial",
+                  {
+                    nodeId: ev.node.id,
+                    reason: "parse-error",
+                    detail: ev.detail || "",
+                    attempts: ev.attempts || PLAN_PARSE_MAX_ATTEMPTS,
+                    fatal: !!ev.fatal,
+                  }
                 );
                 state.steps.push({
                   agent: "planner",
-                  label: "解析失败降级 " + ev.node.id,
-                  status: "done",
-                  detail: "planner 输出无法解析（reason: parse-error），节点降级为叶子；面板标记「解析失败降级」",
+                  label: "解析失败终止规划 " + ev.node.id,
+                  status: "fail",
+                  detail:
+                    "planner 连续 " +
+                    (ev.attempts || PLAN_PARSE_MAX_ATTEMPTS) +
+                    " 次输出无法解析（reason: parse-error）：不执行占位叶子，本轮收口 partial，可 resume 重试",
                 });
               } else if (ev.event === "weak-contract") {
                 // B5：深度到限被迫当叶子，但 goal/verify 缺少可执行命令或可核对产物迹象。
@@ -2058,7 +2824,24 @@ export function apply(ctx, config) {
               promptFor: plannerPrompt,
               onStep: plannerEvent,
             });
+            // P1-A：planner 连续 3 次输出不可解析 → 终止规划。planningComplete 保持 false，
+            // 半棵树里即使是带 degraded 的占位叶子也不会被执行；resume 会重新规划。
+            if (state.tree && state.tree.planningFailed) {
+              state.planningComplete = false;
+              state.planningFailed = state.tree.planningFailed;
+              syncPlanState(state);
+              saveRuns();
+              var planAbort = new Error(
+                "planner 连续 " +
+                  (state.planningFailed.attempts || PLAN_PARSE_MAX_ATTEMPTS) +
+                  " 次输出无法解析（reason: parse-error）：已终止规划，本轮不执行任何叶子"
+              );
+              planAbort.code = "AH_PLAN_ABORTED";
+              throw planAbort;
+            }
             state.planningComplete = true;
+            // 重新规划成功：清掉上一条同类 run 留下的「规划终止」标记。
+            state.planningFailed = null;
             // 最终叶子上限按实际规划调用数重算；粗上限只用于规划期停止下钻。
             var finalCap = applyFinalLeafCap(
               state.tree,
@@ -2138,8 +2921,9 @@ export function apply(ctx, config) {
                 requirements: gate.requirements.length,
                 at: Date.now(),
               };
-              // 重拆后仍占位的叶子：标 contractGap，本轮不执行（executeNode 直接跳过）。
-              var unresolved = placeholderLeaves(state.tree);
+              // 重拆后仍占位 / 仍是解析失败降级的叶子：标 contractGap，本轮不执行
+              // （executeNode 直接跳过；解析失败降级的叶子绝不交给 executor）。
+              var unresolved = contractGapLeaves(state.tree);
               unresolved.forEach(function (leaf) {
                 leaf.contractGap = true;
                 if (leaf.status !== "done" && leaf.status !== "fail") leaf.status = "pending";
@@ -2148,7 +2932,7 @@ export function apply(ctx, config) {
                 gate.gaps[0] && gate.gaps[0].type === "uncovered"
                   ? "整体验收项未被任何叶子覆盖：" + gate.gaps[0].requirement
                   : gate.gaps[0] && gate.gaps[0].type === "parse-degraded"
-                    ? "叶子 " + (gate.gaps[0].nodeId || "?") + " 的 planner 输出解析失败（reason: parse-error），已降级为叶子"
+                    ? "叶子 " + (gate.gaps[0].nodeId || "?") + " 的 planner 输出连续无法解析（reason: parse-error），已终止规划"
                     : gate.gaps[0]
                       ? "叶子 " + (gate.gaps[0].nodeId || "?") + " 的 " + (gate.gaps[0].field || "验收") + " 是占位符"
                       : "计划与整体验收不一致";
@@ -2184,35 +2968,9 @@ export function apply(ctx, config) {
         // B5：重拆契约不足的叶子。成功则把子树接回原位置（id 重写成路径式）；
         // 仍占位 / 解析失败就留给 plan gate 标契约不足。重拆失败（planner 抛错、
         // 预算耗尽、输出不可解析）一律按「仍契约不足」处理，绝不让 run 变 error。
+        // P1-A：重拆同样走「修复 JSON → 极简提示」重试阶梯（子规划事件只记录、不回写主树）。
         function noteSubPlannerEvent(ev) {
-          if (ev.event === "parse-error") {
-            addWarning(
-              state,
-              "parse-error",
-              "重拆时 planner 输出无法解析（reason: parse-error），节点 " + ev.node.id + " 降级为叶子",
-              { nodeId: ev.node.id, reason: "parse-error", detail: ev.detail || "", phase: "contract-resplit" }
-            );
-            state.steps.push({
-              agent: "planner",
-              label: "重拆解析失败 " + ev.node.id,
-              status: "fail",
-              detail: "重拆时 planner 输出无法解析（reason: parse-error）",
-            });
-          } else if (ev.event === "weak-contract") {
-            addWarning(
-              state,
-              "depth-leaf-weak",
-              "重拆中深度到限叶子 " + ev.node.id + " 的 goal/verify 缺少可执行/可核对迹象（weakContract）",
-              { nodeId: ev.node.id, reason: "depth-leaf-weak" }
-            );
-          } else if (ev.event === "leafcap") {
-            addWarning(
-              state,
-              "leaf-cap",
-              "重拆产生的叶子数 " + ev.leafCount + " 超过上限 " + ev.maxLeaves + "，多出的保留 pending",
-              { nodeId: ev.node.id, leafCount: ev.leafCount, maxLeaves: ev.maxLeaves }
-            );
-          }
+          subPlannerEvent(ev, "contract-resplit");
         }
 
         async function resplitContractLeaves(leaves) {
@@ -2274,6 +3032,32 @@ export function apply(ctx, config) {
               continue;
             }
             var reParsed = parseNodePlanResult(text);
+            if (!reParsed.ok) {
+              // P1-A：重拆输出不可解析时先走修复阶梯（修复 JSON → 极简提示），仍失败才算契约不足。
+              if (budget < budgetLimits.maxCalls && state.usage.calls < maxRunCalls) {
+                var reResolved = await resolvePlannerOutputWithRetry({
+                  text: text,
+                  node: leaf,
+                  task: state.task,
+                  spawn: async function (role, prompt) {
+                    var rr = await spawn(role, prompt);
+                    return extractText(rr && rr.output);
+                  },
+                  retries: 2,
+                  onRetry: function (ev) {
+                    noteSubPlannerEvent({
+                      event: "parse-retry",
+                      node: leaf,
+                      strategy: ev.strategy,
+                      attempt: ev.attempt,
+                    });
+                  },
+                });
+                if (reResolved.ok) {
+                  reParsed = reResolved.parsed;
+                }
+              }
+            }
             if (!reParsed.ok) {
               addWarning(
                 state,
@@ -2406,6 +3190,10 @@ export function apply(ctx, config) {
           var attempts = 0;
           var passed = false;
           var feedback = "";
+          // P1-B：叶子执行摘要（executor 产物/结论 + verifier 判定 + 是否发现新需求），
+          // 给 replan checkpoint / 惰性规划当上下文。
+          var lastExecutorText = "";
+          var lastVerifierText = "";
           // B4：记录这个叶子实际消耗的子代理调用数，结束时更新 EWMA 成本模型。
           var leafCallsBefore = budget;
           leaf.status = "running";
@@ -2416,11 +3204,12 @@ export function apply(ctx, config) {
                 ? "你是 AutoHarness 的 executor。完成这个叶子节点：" + leaf.id + " —— " + leaf.goal + "。验收：" + leaf.verify + "。完成后用一句话说明你做了什么。"
                 : "你是 AutoHarness 的 executor。这个叶子节点上次验证失败，诊断建议：" + feedback + "。请修复叶子节点 " + leaf.id + "（" + leaf.goal + "），验收：" + leaf.verify + "。完成后说明你改了什么。";
             var eRes = await spawn("executor", ePrompt);
+            lastExecutorText = extractText(eRes && eRes.output);
             // K2：executor 真正启动成功才记一轮尝试（预算在 spawn 前耗尽时不虚增 attempts）。
             // 兜底：旧 run（热重载前创建）可能没有 leafAttempts 账本。
             if (!state.leafAttempts || typeof state.leafAttempts !== "object") state.leafAttempts = {};
             state.leafAttempts[leaf.id] = (Number(state.leafAttempts[leaf.id]) || 0) + 1;
-            state.steps.push({ agent: "executor", label: (attempts === 1 ? "执行 " : "修复 ") + leaf.id, status: "done", detail: truncate(extractText(eRes && eRes.output), 140) });
+            state.steps.push({ agent: "executor", label: (attempts === 1 ? "执行 " : "修复 ") + leaf.id, status: "done", detail: truncate(lastExecutorText, 140) });
 
             var vs = VERIFY_STRATEGY[state.type] || VERIFY_STRATEGY.code;
             var rubric = VERIFY_RUBRIC[state.type] || VERIFY_RUBRIC.code;
@@ -2456,6 +3245,7 @@ export function apply(ctx, config) {
             }
             var vRes = await spawn("verifier", vPrompt.join("\n"));
             var vText = extractText(vRes && vRes.output);
+            lastVerifierText = vText;
             passed = judgeVerdict(vText, state.type);
             var verdict = passed ? "PASS" : "FAIL";
             state.steps.push({
@@ -2481,6 +3271,20 @@ export function apply(ctx, config) {
           if (!passed) {
             state.steps.push({ agent: "verifier", label: "放弃 " + leaf.id, status: "fail", detail: maxAttempts + " 次尝试未通过" });
           }
+          // P1-B：落库叶子摘要 —— replan checkpoint 用 executor 的产物/结论、verifier 的
+          // 判定与失败原因判断剩余计划是否仍成立；命中「新需求」时触发新增叶子。
+          state.leafDigest = state.leafDigest && typeof state.leafDigest === "object" ? state.leafDigest : {};
+          var verdictText = String(lastVerifierText || "").replace(/^\s*VERDICT\s*[:：]\s*(?:PASS|FAIL)[^\n]*\n?/i, "");
+          state.leafDigest[leaf.id] = {
+            status: leaf.status,
+            executor: truncate(lastExecutorText, 400),
+            verifier: (passed ? "PASS" : "FAIL") + "｜" + truncate(verdictText || lastVerifierText, 300),
+            reflector: truncate(feedback, 300),
+            newRequirement: NEW_REQUIREMENT_RE.test(
+              String(lastExecutorText) + "\n" + String(lastVerifierText) + "\n" + String(feedback)
+            ),
+            at: Date.now(),
+          };
           // B4：每叶结束按实际 calls 更新 EWMA；除数 = clamp(ewma, 2, 8)，
           // 落库 costModel（含样本数与除数来源），并重算「按实测成本还能跑多少叶子」
           // 写入 dynamicLeafCap 供面板展示。注意：不中途取消已排队的 pending 叶子 ——
@@ -2506,6 +3310,30 @@ export function apply(ctx, config) {
           if (!node) return false;
           if (node.status === "done") return true;
           if (node.leaf) {
+            // P1-A：planner 输出解析失败降级的叶子绝不交给 executor（旧 run / 旧计划的兜底）。
+            // 标成契约不足后本轮跳过，run 最多 partial；resume 会重新规划或重拆。
+            if (node.degraded === "parse-error") {
+              node.contractGap = true;
+              if (node.status !== "done" && node.status !== "fail") node.status = "pending";
+              if (!state.parseSkipShown) {
+                state.parseSkipShown = true;
+                addWarning(
+                  state,
+                  "parse-error-skipped",
+                  "planner 输出解析失败降级的叶子本轮不执行（禁止把 parse-error 叶子交给 executor）",
+                  { leaves: [node.id] }
+                );
+                state.steps.push({
+                  agent: "planner",
+                  label: "跳过 parse-error 叶子",
+                  status: "done",
+                  detail: node.id + " 是解析失败降级的占位叶子：不执行，run 最多 partial",
+                });
+              }
+              syncPlanState(state);
+              saveRuns();
+              return false;
+            }
             // B5：重拆后仍是占位的叶子本轮不执行（run 最多 partial），resume 时若
             // 契约已被修好（contractGap 清除）才继续跑。
             if (node.contractGap) {
@@ -2524,6 +3352,23 @@ export function apply(ctx, config) {
             if (node.overCap && node.status === "pending") return false;
             state.current = node.id;
             var ok = await runIncrement(node);
+            // P1-B ADaPT：失败叶子 3 次后当成子项目再拆一次；子叶子全部通过才算 done。
+            if (!ok) {
+              var adapted = await adaptSplitLeaf(node);
+              if (adapted) ok = await executeNode(node);
+            }
+            syncPlanState(state);
+            saveRuns();
+            // P1-B replan checkpoint：每个叶子结束后评估剩余计划（失败 / 新需求 / 例行检查）。
+            try {
+              await replanCheckpoint(node, ok ? detectReplanKind(node) : "leaf-failed");
+            } catch (e) {
+              // 预算错误交给 executeRound 统一收口（pending + partial）；其它错误不阻塞兄弟分支。
+              if (isBudgetError(e)) throw e;
+              addWarning(state, "replan-error", "重规划检查异常（保持原计划）：" + errText(e), {
+                triggerLeaf: node.id,
+              });
+            }
             syncPlanState(state);
             saveRuns();
             return ok;
@@ -2716,6 +3561,29 @@ export function apply(ctx, config) {
           totalRounds: ((state.autoResume && state.autoResume.totalRounds) || 0),
         };
 
+        // P1-B：重规划新增的叶子若挂在已结束的分支下，本轮不会自然执行 —— 用额外轮补跑。
+        // 轮数受 maxReplans 与调用预算双重约束，不会死循环；预算耗尽即停止并 partial。
+        var replanRounds = 0;
+        while (
+          !budgetExhausted &&
+          Number(state.replans.maxReplans) > 0 &&
+          replanRounds < Math.max(1, Number(state.replans.maxReplans) || 1) &&
+          !state.replanExhausted
+        ) {
+          var fresh = replanAddedPendingLeaves();
+          if (!fresh.length) break;
+          if (budget >= budgetLimits.maxCalls || state.usage.calls >= maxRunCalls) break;
+          replanRounds++;
+          state.steps.push({
+            agent: "planner",
+            label: "执行重规划新增叶子",
+            status: "done",
+            detail: fresh.length + " 个新增叶子（第 " + replanRounds + " 轮，重规划后继续）",
+          });
+          saveRuns();
+          budgetExhausted = await executeRound();
+        }
+
         var acceptanceResult = await runAcceptance();
         state.acceptanceResult = acceptanceResult;
         state.acceptancePassed = acceptanceResult.passed;
@@ -2739,9 +3607,11 @@ export function apply(ctx, config) {
         }
         state.current = null;
         state.phase = "done";
+        // P1-B：重规划超限（需要的修订被 maxReplans / 预算挡住）时本轮最多 partial。
         var fullyDone =
           state.tree.status === "done" &&
           !state.contractGap &&
+          !state.replanExhausted &&
           acceptanceResult.passed !== false &&
           !budgetExhausted;
         state.status = fullyDone ? "done" : "partial";
@@ -2766,8 +3636,53 @@ export function apply(ctx, config) {
           acceptancePassed: acceptanceResult.passed,
           autoResume: state.autoResume,
           contractGap: state.contractGap || null,
+          // P1-B：重规划计数 / 记录（面板与工具输出同源：replans + revisions）。
+          replans: state.replans,
+          revisions: state.revisions || [],
+          revisionCount: (state.revisions || []).length,
+          replanExhausted: !!state.replanExhausted,
+          planningFailed: state.planningFailed || null,
         };
       } catch (e) {
+        // P1-A：planner 连续输出无法解析 → 规划被终止。这不是 run error：
+        // 不执行任何叶子（executor 零调用），run 收口 partial，可 resume 重试。
+        if (e && e.code === "AH_PLAN_ABORTED") {
+          settleAfterBudget(state.tree);
+          state.status = "partial";
+          state.phase = "done";
+          state.current = null;
+          state.error = null;
+          state.stack = null;
+          syncPlanState(state);
+          state.steps.push({
+            agent: "planner",
+            label: "规划终止",
+            status: "fail",
+            detail: "planner 输出连续无法解析（reason: parse-error）：不执行占位叶子，本轮收口 partial，可直接 resume 重新规划",
+          });
+          closeUsage();
+          settleRunMetrics(state);
+          saveRuns();
+          return {
+            runId: state.runId,
+            status: "partial",
+            phases: state.phases,
+            plan: state.plan,
+            steps: state.steps,
+            warningCount: (state.warnings || []).length,
+            usage: state.usage,
+            metrics: state.metrics,
+            budget: state.budget,
+            costModel: state.costModel,
+            acceptancePassed: false,
+            contractGap: state.contractGap || null,
+            planningFailed: state.planningFailed || null,
+            replans: state.replans,
+            revisions: state.revisions || [],
+            revisionCount: (state.revisions || []).length,
+            error: null,
+          };
+        }
         // 暂停不是错误：把未完成的节点退回 pending（保留 done / fail），run 记 paused，
         // 返回正常结构，resume 从断点继续。必须在预算 / error 分支之前处理。
         if (e && e.code === "AH_PAUSED") {
@@ -2848,7 +3763,8 @@ export function apply(ctx, config) {
           "成本：run.usage 记录 calls / byRole / elapsedMs，跨 resume 累计不重置；单次执行预算可配置（config.maxCalls / maxDepth / planBudget / maxLeaves > 配置文件 > AH_MAX_CALLS 等环境变量，calls 钳制在 20-600、depth 在 2-8），run 累计硬上限 maxRunCalls（默认 180，可配置），超限停止并 run=partial + warning。工具输出、/state 与面板都显示当前生效预算。",
           "续跑：run 带执行租约 lease {owner, expiresAt}，同一 run 并发 resume 只有一个能执行，另一个得到 409；落盘先写临时文件再 rename，进程中断不会留下半个 JSON。partial 后自动 resume 失败/pending 叶子，最多 autoResume.maxRounds 轮（默认 2，设 0 关闭），受 maxRunCalls 约束，不重跑 done。",
           "预算：单次执行总子代理调用默认 90 次、最大深度默认 5 层；规划最多用 40%，规划期粗上限默认约 27 个叶子。规划结束后按实际调用数与每叶成本除数重算最终上限：除数 = clamp(ewmaCallsPerLeaf, 2, 8)，每叶结束按实际 calls 更新 EWMA 并落库 costModel（含样本数与除数来源）；实测成本升高时执行中动态收紧上限，多出的叶子保持 pending。planner 给多少子项就收多少，不截断（>8 个或叶子超上限都会记 warning）。",
-          "契约：planner 输出无法解析时不静默当叶子 —— 记 warning + planner step、叶子标 degraded=parse-error（面板显示解析失败降级），run 最多 partial；深度到限被迫当叶子且 goal/verify 缺少可执行命令或可核对产物迹象时标 weakContract 并记 warning。plan gate 发现占位叶子（goal/verify 为 \"...\"、空、纯占位词）时先重拆一次（要求给出可执行叶子）；仍占位则标契约不足、本轮不执行这些占位叶子，run 最多 partial。",
+          "契约：planner 输出无法解析时不静默当叶子 —— 先按「修复 JSON」重试一次，仍失败再用极简提示（只要求输出 JSON 数组/对象）重试一次；三次都失败就终止规划，不执行任何占位叶子（executor 零调用），run 收口 partial/error，可 resume 重新规划。executeNode 也拒绝执行带 degraded=parse-error 的叶子。深度到限被迫当叶子且 goal/verify 缺少可执行命令或可核对产物迹象时标 weakContract 并记 warning。plan gate 发现占位叶子（goal/verify 为 \"...\"、空、纯占位词）时先重拆一次（要求给出可执行叶子）；仍占位则标契约不足、本轮不执行这些占位叶子，run 最多 partial。",
+          "迭代重规划（replan checkpoint）：每个叶子结束后带原 acceptance + 已完成产物摘要（路径/结论）+ 失败原因评估剩余计划是否仍成立，必要时增/删/改/重排剩余节点（已完成 done 节点不动）；新增的 leaf:false 节点按惰性规划展开（先规划下一层再执行）。state.revisions 记录每次修订（reason/at/changes/triggerLeaf），面板显示「已重规划 N 次」与最近原因。失败叶子 3 次后若深度/预算允许，把它当子项目再拆（ADaPT）执行子叶子，仍失败才标 fail。maxReplans 默认 3（config.replan.maxReplans / AH_MAX_REPLANS，0 = 关闭），replan 调用计入 usage 并受 maxRunCalls 约束；需要的修订被上限挡住时停止修订、run 最多 partial，不死循环。",
           "支持 cwd 指定子代理工作目录（用于改造外部项目）；支持 resume 传已有 runId 续跑，跳过已完成子树，旧格式 run 会自动迁移后继续。",
           "何时用：任务复杂、可递归拆解、需要客观验收（跑测试、查产出）。何时不用：一句话能答完的、纯聊天、不需要验证的。",
         ].join("\n"),

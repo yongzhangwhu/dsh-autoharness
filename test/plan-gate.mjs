@@ -88,11 +88,15 @@ check("B5 弱契约: verify 空泛 → weak", isWeakContractLeaf("实现登录",
 check("B5 弱契约: verify 有命令 → 不 weak", !isWeakContractLeaf("实现登录", "node test/login.test.js 退出码 0"));
 check("B5 弱契约: goal 占位 → weak", isWeakContractLeaf("...", "node test.js"));
 
-// ---------- 3) planTree：解析失败事件 + 叶子 degraded ----------
+// ---------- 3) planTree：连续非法 JSON → 重试阶梯 → 终止规划（不降级执行） ----------
 
 {
   const events = [];
-  const spawn = async () => "这不是 JSON，只是一段解释";
+  let calls = 0;
+  const spawn = async () => {
+    calls++;
+    return "这不是 JSON，只是一段解释";
+  };
   const root = await planTree({
     task: "解析失败任务",
     type: "code",
@@ -102,14 +106,76 @@ check("B5 弱契约: goal 占位 → weak", isWeakContractLeaf("...", "node test
     planBudget: 10,
     onStep: (e) => events.push(e),
   });
-  const leaf = flattenLeaves(root)[0];
-  eq("B2 planTree: 解析失败仍有一个阶段", root.children.length, 1);
-  eq("B2 planTree: 降级叶子带 degraded=parse-error", leaf.degraded, "parse-error");
+  eq("P1-A planTree: 初始 + 修复 + 极简共 3 次 planner 调用", calls, 3);
+  eq("P1-A planTree: 终止规划标记", !!root.planningFailed, true);
+  eq("P1-A planTree: planningFailed.reason=parse-error", root.planningFailed && root.planningFailed.reason, "parse-error");
+  eq("P1-A planTree: planningFailed.attempts=3", root.planningFailed && root.planningFailed.attempts, 3);
+  const retries = events.filter((e) => e.event === "parse-retry");
+  eq("P1-A planTree: 发出 2 次 parse-retry 事件", retries.length, 2);
+  eq("P1-A planTree: 第一次重试是 repair-json", retries[0] && retries[0].strategy, "repair-json");
+  eq("P1-A planTree: 第二次重试是 minimal-prompt", retries[1] && retries[1].strategy, "minimal-prompt");
   const ev = events.filter((e) => e.event === "parse-error");
-  eq("B2 planTree: 发出 parse-error 事件", ev.length, 1);
-  eq("B2 planTree: 事件 reason=parse-error", ev[0] && ev[0].reason, "parse-error");
-  eq("B2 planTree: 事件带 detail", ev[0] && ev[0].detail, "no-json");
-  eq("B2 planTree: 事件节点 id", ev[0] && ev[0].node.id, "root");
+  eq("P1-A planTree: 只发一次 fatal parse-error 事件", ev.length, 1);
+  eq("P1-A planTree: 事件 reason=parse-error", ev[0] && ev[0].reason, "parse-error");
+  eq("P1-A planTree: 事件带 detail", ev[0] && ev[0].detail, "no-json");
+  eq("P1-A planTree: 事件节点 id", ev[0] && ev[0].node.id, "root");
+  eq("P1-A planTree: 事件标 fatal", ev[0] && ev[0].fatal, true);
+  eq("P1-A planTree: 事件带尝试次数 3", ev[0] && ev[0].attempts, 3);
+}
+
+// ---------- 3b) planTree：第 2 次（修复 JSON）就成功 → 正常采用 ----------
+
+{
+  const events = [];
+  let calls = 0;
+  const outputs = [
+    "我想了想，这个任务不用拆。",
+    JSON.stringify({ leaf: true, goal: "写实现", verify: "node test.js 退出码 0" }),
+  ];
+  const spawn = async () => {
+    const out = outputs[Math.min(calls, outputs.length - 1)];
+    calls++;
+    return out;
+  };
+  const root = await planTree({
+    task: "修复成功任务",
+    type: "code",
+    acceptance: "",
+    spawn,
+    maxDepth: 5,
+    planBudget: 10,
+    onStep: (e) => events.push(e),
+  });
+  const leaves = flattenLeaves(root);
+  eq("P1-A 修复成功: 共 2 次 planner 调用", calls, 2);
+  eq("P1-A 修复成功: 没有终止规划", !!root.planningFailed, false);
+  eq("P1-A 修复成功: 只产生一个叶子", leaves.length, 1);
+  eq("P1-A 修复成功: 采用修复后的 goal", leaves[0].goal, "写实现");
+  eq("P1-A 修复成功: 不带 degraded 标记", leaves[0].degraded, "");
+  eq("P1-A 修复成功: 发出 parse-repaired 事件", events.filter((e) => e.event === "parse-repaired").length, 1);
+}
+
+// ---------- 3c) planTree：极简提示那次才成功 → 仍然采用 ----------
+
+{
+  let calls = 0;
+  const outputs = [
+    "第一段解释",
+    "还是解释",
+    JSON.stringify({ leaf: true, goal: "写实现", verify: "node test.js 退出码 0" }),
+  ];
+  const spawn = async () => outputs[Math.min(calls++, outputs.length - 1)];
+  const root = await planTree({
+    task: "极简提示成功任务",
+    type: "code",
+    acceptance: "",
+    spawn,
+    maxDepth: 5,
+    planBudget: 10,
+  });
+  eq("P1-A 极简成功: 共 3 次 planner 调用", calls, 3);
+  eq("P1-A 极简成功: 不终止规划", !!root.planningFailed, false);
+  eq("P1-A 极简成功: 叶子 goal 来自第 3 次输出", flattenLeaves(root)[0].goal, "写实现");
 }
 
 // ---------- 4) planTree：深度到限 + 空泛契约 → weakContract 事件 ----------
@@ -273,7 +339,7 @@ const ctx = {
     return fn();
   },
 };
-mod.apply(ctx, { autoResume: { maxRounds: 0 } });
+mod.apply(ctx, { autoResume: { maxRounds: 0 }, replan: { maxReplans: 0 } });
 const agent = { id: "agent-plan-gate", session: { header: {} }, followup() {} };
 
 function run(args) {
@@ -314,47 +380,102 @@ function reset(script) {
 }
 
 try {
-  // ---------- B2 集成：planner 返回非法 JSON → warning + step + 面板标记，run partial ----------
+  // ---------- P1-A 集成：连续 3 次非法 JSON → 终止规划、executor 零调用、run partial ----------
 
   {
-    reset(["这不是 JSON"]);
+    // 3 个非法输出对应「初始 / 修复 JSON / 极简提示」三次 planner 调用。
+    reset(["这不是 JSON", "仍然不是 JSON", "{leaf: 缺引号}"]);
     const r = await run({ task: "解析失败任务", type: "code", acceptance: "npm test exit 0" });
-    eq("B2 集成: run 收口 partial（不 error）", r.status, "partial");
-    eq("B2 集成: 只重拆一次（planner 共 2 次）", stats.planner, 2);
+    eq("P1-A 集成: run 收口 partial（不 error）", r.status, "partial");
+    check("P1-A 集成: 没有 run.error", !r.error, r.error || "");
+    eq("P1-A 集成: planner 共 3 次（初始 + 2 次重试）", stats.planner, 3);
+    eq("P1-A 集成: executor 零调用", stats.executor, 0);
+    eq("P1-A 集成: verifier 零调用", stats.verifier, 0);
     const persisted = JSON.parse((await routeGet("/autoharness/api/state?run=" + r.runId)).body);
+    const parseWarnings = (persisted.warnings || []).filter((w) => w.kind === "parse-error");
     check(
-      "B2 集成: warning 含 parse-error",
-      (persisted.warnings || []).some((w) => w.kind === "parse-error"),
+      "P1-A 集成: warning 含 parse-error",
+      parseWarnings.length >= 1,
       JSON.stringify((persisted.warnings || []).map((w) => w.kind))
     );
+    eq("P1-A 集成: warning 记录致命（fatal）", parseWarnings[0] && parseWarnings[0].fatal, true);
+    eq("P1-A 集成: warning 记录尝试次数 3", parseWarnings[0] && parseWarnings[0].attempts, 3);
     check(
-      "B2 集成: step 记录解析失败降级",
-      stepLabels(r).some((l) => /^解析失败降级 /.test(l)),
+      "P1-A 集成: step 记录解析失败终止规划",
+      stepLabels(r).some((l) => /^解析失败终止规划 /.test(l)),
       stepLabels(r).join(",")
     );
-    eq("B2 集成: 降级叶子仍被执行", stats.executor, 1);
-    eq("B2 集成: plan 项带 degraded=parse-error", r.plan[0] && r.plan[0].degraded, "parse-error");
+    check("P1-A 集成: step 记录规划终止", stepLabels(r).indexOf("规划终止") >= 0, stepLabels(r).join(","));
+    eq("P1-A 集成: planningFailed 落库", persisted.planningFailed && persisted.planningFailed.reason, "parse-error");
+    eq("P1-A 集成: planningComplete=false（resume 会重新规划）", persisted.planningComplete, false);
     check(
-      "B2 集成: contractGap 含 parse-degraded",
-      !!r.contractGap && r.contractGap.gaps.some((g) => g.type === "parse-degraded"),
-      JSON.stringify(r.contractGap && r.contractGap.gaps)
+      "P1-A 集成: 工具输出没有执行记录",
+      !(r.steps || []).some((s) => s.agent === "executor"),
+      JSON.stringify(stepLabels(r))
     );
-    eq("B2 集成: 落盘 plan 项带 degraded", persisted.plan[0] && persisted.plan[0].degraded, "parse-error");
-    eq("B2 集成: 落盘树叶子带 degraded", persisted.tree && persisted.tree.children[0].degraded, "parse-error");
 
-    // 重拆成功时 degraded 标记要清掉，run 可以正常完成。
+    // resume：半棵树被丢弃、重新规划；给出合法 JSON 后正常执行完成。
     reset([
-      "这不是 JSON",
       JSON.stringify({
-        leaf: true,
-        goal: "按任务写实现",
-        verify: "node test.js 退出码 0",
+        leaf: false,
+        children: [
+          { title: "实现 A", goal: "实现 A", verify: "node a.js 退出码 0", leaf: true },
+          { title: "补 B", goal: "补 B", verify: "npm test exit 0", leaf: true },
+        ],
       }),
     ]);
-    const fixed = await run({ task: "解析失败后重拆修复", type: "code", acceptance: "npm test exit 0" });
-    eq("B2 重拆修复: run done", fixed.status, "done");
-    eq("B2 重拆修复: degraded 已清除", fixed.plan[0] && fixed.plan[0].degraded, "");
-    check("B2 重拆修复: 没有契约不足", fixed.contractGap === null, JSON.stringify(fixed.contractGap));
+    const resumed = await run({ resume: r.runId });
+    eq("P1-A 集成: resume 重新规划", stats.planner, 1);
+    eq("P1-A 集成: resume 后 done", resumed.status, "done");
+    eq("P1-A 集成: resume 执行两个叶子", execIds.join(","), "P1,P2");
+  }
+
+  // ---------- P1-A 集成：第 2 次（修复 JSON）就成功 → 正常执行，run done ----------
+
+  {
+    reset([
+      "这不是 JSON，只是一段解释",
+      JSON.stringify({
+        leaf: false,
+        children: [
+          { title: "实现渲染器", goal: "实现 RSS 渲染器", verify: "node check-feed.mjs 退出码 0", leaf: true },
+          { title: "补单测", goal: "补 RSS 单测", verify: "npm test exit 0", leaf: true },
+        ],
+      }),
+    ]);
+    const r = await run({ task: "解析失败后修复", type: "code", acceptance: "npm test exit 0" });
+    eq("P1-A 修复: run done", r.status, "done");
+    eq("P1-A 修复: planner 共 2 次（初始 + 修复成功）", stats.planner, 2);
+    check(
+      "P1-A 修复: 第 2 次 prompt 是修复 JSON 提示",
+      (prompts.planner[1] || "").indexOf("无法被解析为 JSON") >= 0,
+      (prompts.planner[1] || "").slice(0, 80)
+    );
+    eq("P1-A 修复: 修复后两个叶子都执行", execIds.join(","), "P1,P2");
+    eq("P1-A 修复: 没有 degraded 标记", r.plan.every((x) => !x.degraded), true);
+    check("P1-A 修复: 没有契约不足", r.contractGap === null, JSON.stringify(r.contractGap));
+    check(
+      "P1-A 修复: step 记录解析修复成功",
+      stepLabels(r).some((l) => /^解析修复成功 /.test(l)),
+      stepLabels(r).join(",")
+    );
+  }
+
+  // ---------- P1-A：占位叶子重拆时也走重试阶梯 → 仍不可解析则契约不足、不执行 ----------
+
+  {
+    reset([
+      JSON.stringify({ leaf: true, goal: "...", verify: "..." }),
+      "这不是 JSON",
+      "仍然不是 JSON",
+      "{leaf: 缺引号}",
+    ]);
+    const r = await run({ task: "解析失败占位任务", type: "code", acceptance: "npm test exit 0" });
+    eq("P1-A 重拆阶梯: run partial", r.status, "partial");
+    eq("P1-A 重拆阶梯: planner 共 4 次（首规划 + 重拆 3 次）", stats.planner, 4);
+    eq("P1-A 重拆阶梯: 占位叶子不被执行", stats.executor, 0);
+    eq("P1-A 重拆阶梯: plan 项保持 pending", r.plan[0] && r.plan[0].status, "pending");
+    eq("P1-A 重拆阶梯: 叶子标 contractGap（不交给 executor）", r.plan[0] && r.plan[0].contractGap, true);
   }
 
   // ---------- B5 集成：占位叶子 → 重拆一次成功 → 正常执行完成 ----------
@@ -439,7 +560,7 @@ try {
 
   {
     // 这个用例需要把深度上限调到 2：深度到限时 planner 不再被调用，节点被迫当叶子。
-    mod.apply(ctx, { autoResume: { maxRounds: 0 }, budget: { maxDepth: 2 } });
+    mod.apply(ctx, { autoResume: { maxRounds: 0 }, budget: { maxDepth: 2 }, replan: { maxReplans: 0 } });
     reset([
       JSON.stringify({
         leaf: false,

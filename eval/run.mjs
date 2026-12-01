@@ -480,7 +480,8 @@ function createEnv(mod) {
 
   // autoResume 关闭（每个任务只跑一轮），maxRunCalls 用默认上限级别即可：
   // 回放每个任务最多 13 次调用，远低于 180。
-  mod.apply(ctx, { autoResume: { maxRounds: 0 }, maxRunCalls: 180 });
+  // P1-B 的迭代重规划也关闭：回放的逐角色调用次数是固定脚本，重规划会改变计数。
+  mod.apply(ctx, { autoResume: { maxRounds: 0 }, maxRunCalls: 180, replan: { maxReplans: 0 } });
   if (!tool) throw new Error("autoharness_run 工具没有注册");
 }
 

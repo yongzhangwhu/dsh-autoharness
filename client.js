@@ -365,6 +365,24 @@ window.__ModuleLoader__.load({
       return text;
     }
 
+    // P1-B：迭代重规划计数 + 最近原因（与 run.revisions / run.replans 同源）。
+    // 旧 run 没有这两个字段时返回空串，面板不渲染这一行。
+    function replanText(run) {
+      var revs = run && Array.isArray(run.revisions) ? run.revisions : [];
+      var rp = run && run.replans && typeof run.replans === "object" ? run.replans : null;
+      if (!revs.length && !rp) return "";
+      var text = "已重规划 " + revs.length + " 次";
+      if (rp) {
+        if (rp.checks != null) text += "（检查 " + (rp.checks || 0) + " 次）";
+        if (rp.maxReplans != null) text += " · 上限 " + rp.maxReplans;
+      }
+      var last = revs.length ? revs[revs.length - 1] : null;
+      var reason = (last && last.reason) || (rp && rp.lastReason) || "";
+      if (reason) text += " · 最近原因：" + reason;
+      if (run && run.replanExhausted) text += " · 重规划超限（本轮最多 partial）";
+      return text;
+    }
+
     // B2 / B5：叶子级诊断标记（解析失败降级 / 弱契约 / 契约不足未执行）。
     function leafFlagText(x) {
       if (!x || typeof x !== "object") return "";
@@ -1097,6 +1115,11 @@ window.__ModuleLoader__.load({
       var budgetLine = budgetStr
         ? h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 12, wordBreak: "break-word" } }, budgetStr)
         : null;
+      // P1-B：迭代重规划计数 + 最近原因（与 state.revisions 同源）。
+      var replanStr = replanText(run);
+      var replanLine = replanStr
+        ? h("div", { className: "mono faint", style: { marginTop: 6, fontSize: 12, wordBreak: "break-word" } }, replanStr)
+        : null;
 
       var currentDisplay = displayLeafId(run, run.current);
       var currentLine = live && run.current
@@ -1129,6 +1152,8 @@ window.__ModuleLoader__.load({
       var durationText = runDurationText(run);
       var failCount = counted.filter(function (x) { return stOf(x) === "fail"; }).length;
       var warnCount = warnings.length;
+      // P1-B：重规划次数（详情进度行与重规划行同源）。
+      var replanCount = (run.revisions || []).length;
       var progressCard = h("div", { className: "card", style: { marginTop: 12 } },
         h("div", { className: "h", style: { marginBottom: 8 } },
           h("span", { className: "label", style: { margin: 0 } }, "叶子进度"),
@@ -1139,7 +1164,8 @@ window.__ModuleLoader__.load({
           h("span", null, "当前叶子 " + currentLeafId),
           h("span", null, "运行时长 " + durationText),
           h("span", { className: failCount ? "fail" : "" }, "失败 " + failCount),
-          h("span", { style: { color: warnCount ? "var(--warn)" : undefined } }, "告警 " + warnCount)));
+          h("span", { style: { color: warnCount ? "var(--warn)" : undefined } }, "告警 " + warnCount),
+          h("span", { style: { color: replanCount ? "var(--info)" : undefined } }, "重规划 " + replanCount)));
       var stats = h("div", { style: { display: "flex", gap: 10, marginTop: 12 } },
         statCard(doneIncs + "/" + totalIncs, "增量通过", doneIncs === totalIncs && totalIncs ? "var(--ok)" : "var(--foreground)"),
         statCard(doneSteps, "步完成", "var(--ok)"),
@@ -1187,6 +1213,7 @@ window.__ModuleLoader__.load({
           usageLine,
           metricsLine,
           budgetLine,
+          replanLine,
           currentLine,
           h("div", { style: { marginTop: 12 } },
             h("div", { className: "label", style: { marginBottom: 4 } }, "验收标准"),

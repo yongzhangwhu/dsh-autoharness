@@ -133,7 +133,8 @@ function createEnv(mod, config) {
       return fn();
     },
   };
-  mod.apply(ctx, config);
+  // P1-B：本文件验证自动续跑 / 配额语义，关闭迭代重规划以隔离新增的 planner 调用。
+  mod.apply(ctx, Object.assign({ replan: { maxReplans: 0 } }, config || {}));
   // 让 currentAgent() 有值（resume 路由的非 409 分支需要它）。
   const agent = { id: "agent-test", session: { header: {} }, followup() {} };
   (eventHandlers.get("agent/created") || []).forEach((cb) => cb({ agent }));

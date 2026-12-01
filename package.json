@@ -34,7 +34,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node test/verdict.mjs && node test/plan-tree.mjs && node test/plan-gate.mjs && node test/budget-cost.mjs && node test/integration-recursive.mjs && node test/self-iteration.mjs && node test/panel-harness.mjs && node test/host-routes.mjs && node test/responsive-a11y.mjs && node test/metrics-display.mjs && node test/templates.mjs && node test/metrics.mjs && node test/eval.mjs && node test/lease.mjs",
+    "test": "node test/verdict.mjs && node test/plan-tree.mjs && node test/plan-gate.mjs && node test/replan.mjs && node test/budget-cost.mjs && node test/integration-recursive.mjs && node test/self-iteration.mjs && node test/panel-harness.mjs && node test/host-routes.mjs && node test/responsive-a11y.mjs && node test/metrics-display.mjs && node test/templates.mjs && node test/metrics.mjs && node test/eval.mjs && node test/lease.mjs",
     "preview": "node test/render-preview.mjs"
   },
   "license": "MIT",

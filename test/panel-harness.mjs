@@ -507,6 +507,36 @@ gateFlagFixture.run.costModel = {
 };
 gateFlagFixture.run.finalLeafCap = 19;
 gateFlagFixture.run.dynamicLeafCap = 19;
+// P1-B：迭代重规划记录 —— 面板要显示「已重规划 N 次」+ 最近原因（与 state.revisions 同源）。
+gateFlagFixture.run.replans = {
+  count: 2,
+  checks: 3,
+  maxReplans: 3,
+  total: 2,
+  lastReason: "执行中发现登出需求，补充叶子",
+  lastAction: "update",
+  at: 1795938320000,
+};
+gateFlagFixture.run.revisions = [
+  {
+    index: 1,
+    at: 1795938310000,
+    triggerLeaf: "P1",
+    trigger: "leaf-failed",
+    action: "adapt-split",
+    reason: "叶子连续 3 次未通过：作为子项目重新拆解为 2 个子叶子",
+    changes: [{ op: "adapt-split", id: "P1", children: ["P1.1", "P1.2"] }],
+  },
+  {
+    index: 2,
+    at: 1795938320000,
+    triggerLeaf: "P2",
+    trigger: "new-requirement",
+    action: "update",
+    reason: "执行中发现登出需求，补充叶子",
+    changes: [{ op: "add", id: "P4", after: "P2", goal: "实现登出" }],
+  },
+];
 RUNS.push(gateFlagFixture.summary);
 
 // ---------- P7 夹具：失败 / 部分完成 / 普通完成 ----------
@@ -1773,6 +1803,27 @@ async function main() {
           demandText.indexOf("实测上限 19") >= 0 &&
           demandText.indexOf("样本 2") >= 0,
         demandText.replace(/\s+/g, " ").slice(0, 320)
+      );
+      // P1-B：迭代重规划计数 + 最近原因（state.revisions 同源）。
+      check(
+        "P1-B 面板：详情显示「已重规划 N 次」与最近原因",
+        demandText.indexOf("已重规划 2 次") >= 0 &&
+          demandText.indexOf("检查 3 次") >= 0 &&
+          demandText.indexOf("上限 3") >= 0 &&
+          demandText.indexOf("最近原因：执行中发现登出需求，补充叶子") >= 0,
+        demandText.replace(/\s+/g, " ").slice(0, 400)
+      );
+
+      const execTab = buttonByText("执行");
+      if (execTab) {
+        execTab.props.onClick();
+        await settle();
+      }
+      const execText = textOf(tree);
+      check(
+        "P1-B 面板：执行页显示重规划次数",
+        execText.indexOf("重规划 2") >= 0,
+        execText.replace(/\s+/g, " ").slice(0, 320)
       );
     }
   }

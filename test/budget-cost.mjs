@@ -294,7 +294,8 @@ const ctx = {
 };
 
 function applyWith(config) {
-  mod.apply(ctx, config);
+  // P1-B：本文件只验证预算 / 成本模型与调用计数，关闭迭代重规划以隔离新增的 planner 调用。
+  mod.apply(ctx, Object.assign({ replan: { maxReplans: 0 } }, config || {}));
 }
 function run(args) {
   return tool.execute(args, { agent: { id: "session-budget-cost" }, signal: undefined });

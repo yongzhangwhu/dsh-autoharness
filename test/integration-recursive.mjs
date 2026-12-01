@@ -185,7 +185,7 @@ const ctx = {
 
 // 本文件覆盖既有行为（递归 / 预算 / 续跑 / 暂停）：关闭 K5 自动续跑、沿用默认
 // run 调用上限，让每个用例仍只跑一轮；K5 / C1 配额等新行为在 self-iteration.mjs 里测。
-mod.apply(ctx, { autoResume: { maxRounds: 0 } });
+mod.apply(ctx, { autoResume: { maxRounds: 0 }, replan: { maxReplans: 0 } });
 
 check("注册了 autoharness_run 工具", !!tool);
 check(
